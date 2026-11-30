@@ -9,7 +9,7 @@ export function businessCertificateExpired(expiry?: string) {
 
 export function businessCertificateNoticeBlocked(expiry?: string) {
   const date = dayjs(expiry);
-  return !!expiry && date.isValid() && date.add(1, 'month').isBefore(dayjs());
+  return !!expiry && date.isValid() && date.add(30, 'day').isBefore(dayjs());
 }
 
 export async function confirmExpiredCertificateNotice(): Promise<boolean | undefined> {
@@ -35,7 +35,11 @@ export function businessCertificateValidity(expiry: string | undefined, ongoingD
 }
 
 export async function confirmManualBusinessNotice(module: NoticeModule, expiry?: string) {
-  if (!expiry || businessCertificateNoticeBlocked(expiry)) return false;
+  if (!expiry || !dayjs(expiry).isValid()) {
+    ElMessage.warning('请先补录证书到期时间');
+    return false;
+  }
+  if (module !== 'root' && businessCertificateNoticeBlocked(expiry)) return false;
   const response = await getBusinessNoticeSettings(module);
   const config = response?.data?.data ?? response?.data;
   const days = String(config?.days ?? '')

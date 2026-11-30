@@ -125,14 +125,14 @@
         </el-table-column>
         <el-table-column label="操作" fixed="right" width="210" align="center">
           <template #default="{ row }">
-            <span v-if="managementTab === 'records'" :title="businessCertificateNoticeBlocked(row.notAfter) ? '证书过期已超过一个月，不可发送通知' : '到期提醒'">
+            <span v-if="managementTab === 'records'" :title="businessCertificateNoticeBlocked(row.notAfter) ? '证书已过期超过30天，不可开启提醒' : '到期提醒'">
               <el-switch size="small" :model-value="!!row.reminderEnabled" :loading="reminderSaving.has(row.id)"
-                :disabled="!auth.hasPermi('ra:public-cert:edit') || businessCertificateNoticeBlocked(row.notAfter)" @change="(value) => setReminder(row, !!value)" />
+                :disabled="!auth.hasPermi('ra:public-cert:edit') || (!row.reminderEnabled && businessCertificateNoticeBlocked(row.notAfter))" @change="(value) => setReminder(row, !!value)" />
             </span>
             <CertRowAction label="查看详情" icon="View" @click="openDetail(row)" />
             <template v-if="managementTab !== 'audit'">
               <CertRowAction v-if="row.approvalStatus !== 'PENDING' && row.ledgerStatus !== 'SUPERSEDED'" v-hasPermi="['ra:public-cert:edit']" label="修改" icon="Edit" @click="openEdit(row)" />
-              <CertRowAction v-if="managementTab === 'records' && row.approvalStatus === 'APPROVED'" v-hasPermi="['ra:public-cert:edit', 'ra:public-cert:audit']" :label="businessCertificateNoticeBlocked(row.notAfter) ? '证书过期已超过一个月，不可发送通知' : '发送通知'" icon="Message" :disabled="sendingNotice || businessCertificateNoticeBlocked(row.notAfter)" @click="sendNotice(row)" />
+              <CertRowAction v-if="managementTab === 'records' && row.approvalStatus === 'APPROVED'" v-hasPermi="['ra:public-cert:edit', 'ra:public-cert:audit']" :label="businessCertificateNoticeBlocked(row.notAfter) ? '证书已过期超过30天，不可发送通知' : '发送通知'" icon="Message" :disabled="sendingNotice || businessCertificateNoticeBlocked(row.notAfter)" @click="sendNotice(row)" />
               <CertRowAction v-hasPermi="['ra:public-cert:remove']" label="删除" icon="Delete" type="danger" @click="handleRemove(row)" />
             </template>
           </template>
@@ -1029,7 +1029,7 @@ async function sendNotice(row: PublicCert) {
 
 async function setReminder(row: PublicCert, enabled: boolean) {
   const id = row.id;
-  if (id == null || reminderSaving.has(id) || businessCertificateNoticeBlocked(row.notAfter)) return;
+  if (id == null || reminderSaving.has(id) || (enabled && businessCertificateNoticeBlocked(row.notAfter))) return;
   reminderSaving.add(id);
   try {
     const expired = enabled && businessCertificateExpired(row.notAfter);
@@ -1210,11 +1210,12 @@ useRaListRefreshOnReturn(loadList);
   }
 
   .public-cert-query {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: 12px 16px;
 
     :deep(.el-form-item) {
+      flex: 0 0 min(100%, 310px);
       min-width: 0;
       margin: 0;
     }
@@ -1231,7 +1232,9 @@ useRaListRefreshOnReturn(loadList);
     }
 
     .query-actions {
-      grid-column: -2 / -1;
+      flex: 0 0 auto;
+      margin-inline-start: auto;
+      max-width: 100%;
     }
 
     .query-actions :deep(.el-form-item__content) {

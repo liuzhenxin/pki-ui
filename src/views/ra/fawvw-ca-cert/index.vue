@@ -128,15 +128,15 @@
         >
         <el-table-column label="操作" fixed="right" width="254" align="center">
           <template #default="{ row }">
-            <span v-hasPermi="['ra:fawvw-ca-cert:edit']" :title="businessCertificateNoticeBlocked(row.notAfter) ? '证书过期已超过一个月，不可发送通知' : '到期提醒'">
+            <span v-hasPermi="['ra:fawvw-ca-cert:edit']" title="到期提醒">
               <el-switch size="small" :model-value="row.reminderEnabled" :loading="reminderSaving.has(row.id)"
-                :disabled="row.managementStatus !== 'ACTIVE' || row.sourceActive === false || businessCertificateNoticeBlocked(row.notAfter)"
+                :disabled="row.managementStatus !== 'ACTIVE' || row.sourceActive === false"
                 @change="(value) => toggleReminder(row, !!value)" />
             </span>
             <CertRowAction label="查看详情" icon="View" @click="openDetail(row)" />
             <CertRowAction v-hasPermi="['ra:fawvw-ca-cert:edit']" label="维护" icon="Edit" @click="openEdit(row)" />
             <CertRowAction v-hasPermi="['ra:fawvw-ca-cert:edit']" label="发送通知" icon="Message"
-              :disabled="sendingNotice || row.managementStatus !== 'ACTIVE' || row.sourceActive === false || businessCertificateNoticeBlocked(row.notAfter)"
+              :disabled="sendingNotice || row.managementStatus !== 'ACTIVE' || row.sourceActive === false"
               @click="sendNotice(row)" />
             <CertRowAction label="查看证书链" icon="Connection" @click="openChain(row)" />
             <CertRowAction label="下载证书" icon="Download" @command="(format) => downloadCertificate(row, format as 'cer' | 'p7b')">
@@ -298,7 +298,7 @@ import X509Cert from '@/components/X509Cert/index.vue';
 import { formatCertificateSubject } from '@/utils/raCertificateSubject';
 import CertRowAction from '../components/CertRowAction.vue';
 import { notifyBusinessCertificates, setBusinessCertificateReminder } from '@/api/ra/businessNoticeSettings';
-import { businessCertificateExpired, businessCertificateNoticeBlocked, confirmExpiredCertificateNotice, confirmManualBusinessNotice } from '@/utils/businessCertificateNotice';
+import { businessCertificateExpired, confirmExpiredCertificateNotice, confirmManualBusinessNotice } from '@/utils/businessCertificateNotice';
 import BusinessDeliveryLogs from '../components/BusinessDeliveryLogs.vue';
 import BusinessNoticeSettingsDialog from '../components/BusinessNoticeSettingsDialog.vue';
 import { useRaListRefreshOnReturn } from '@/hooks/useRaListRefreshOnReturn';
@@ -331,7 +331,7 @@ const reminderSaving = reactive(new Set<NonNullable<FawvwCaCertificate['id']>>()
 
 async function toggleReminder(row: FawvwCaCertificate, enabled: boolean) {
   const id = row.id;
-  if (id == null || reminderSaving.has(id) || businessCertificateNoticeBlocked(row.notAfter)) return;
+  if (id == null || reminderSaving.has(id)) return;
   reminderSaving.add(id);
   try {
     const expired = enabled && businessCertificateExpired(row.notAfter);
@@ -343,7 +343,7 @@ async function toggleReminder(row: FawvwCaCertificate, enabled: boolean) {
 }
 
 async function sendNotice(row: FawvwCaCertificate) {
-  if (row.id == null || sendingNotice.value || businessCertificateNoticeBlocked(row.notAfter)) return;
+  if (row.id == null || sendingNotice.value) return;
   if (!(await confirmManualBusinessNotice('root', row.notAfter))) return;
   sendingNotice.value = true;
   try {
@@ -584,21 +584,22 @@ useRaListRefreshOnReturn(async () => {
 </script>
 
 <style scoped lang="scss">
-.ca-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
-.ca-pagination :deep(.pagination-container) { flex: 0 1 auto; margin: 0; padding: 0; }
-.ca-pagination :deep(.el-pagination) { flex-wrap: wrap; }
-.ca-group-count { color: var(--el-text-color-regular); font-size: var(--el-font-size-base); white-space: nowrap; }
+.ca-pagination { display: flex; align-items: flex-start; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
+.ca-pagination :deep(.pagination-container) { flex: 0 1 auto; min-width: 0; margin: 0; padding: 0; }
+.ca-pagination :deep(.el-pagination) { flex-wrap: wrap; justify-content: flex-end; }
+.ca-group-count { color: var(--el-text-color-regular); font-size: var(--el-font-size-base); line-height: 32px; white-space: nowrap; }
 
 .fawvw-ca-cert-page {
   .query-card {
     margin-bottom: 12px;
   }
   .query-form {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: 12px 16px;
 
     :deep(.el-form-item) {
+      flex: 0 0 min(100%, 310px);
       min-width: 0;
       margin-bottom: 0;
     }
@@ -610,7 +611,9 @@ useRaListRefreshOnReturn(async () => {
     }
 
     .query-actions {
-      grid-column: -2 / -1;
+      flex: 0 0 auto;
+      margin-inline-start: auto;
+      max-width: 100%;
     }
 
     .query-actions :deep(.el-form-item__content) {

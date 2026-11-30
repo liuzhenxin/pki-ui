@@ -1937,7 +1937,8 @@ useRaListRefreshOnReturn(() => {
 .employee-detail-descriptions.employee-ad-summary {
   margin-bottom: 16px;
   :deep(.el-descriptions__label) {
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .ad-serial {
     max-width: 100%;

@@ -32,7 +32,14 @@
       </el-select>
       <el-table :data="visiblePreviewRows" row-key="number" border>
         <el-table-column prop="number" label="文件顺序" width="96" />
-        <el-table-column prop="serial" label="序列号" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="serial" label="序列号" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">
+            <el-button v-if="row.serial && row.certificatePem" link type="primary" @click="openPreviewCertificate(row)">
+              {{ row.serial }}
+            </el-button>
+            <span v-else>{{ row.serial || '—' }}</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="account" label="域账号" min-width="130" />
         <el-table-column label="预检结果" width="132">
           <template #default="{ row }">{{ statusLabel(row.status) }}</template>
@@ -70,11 +77,15 @@
     <pagination v-if="ledgerTotal" v-model:page="ledgerPage" v-model:limit="ledgerPageSize" :total="ledgerTotal"
       :auto-scroll="false" @pagination="loadLedger" />
     <RaCertDetailDialog ref="certificateDetail" :load-detail="getLegacyEmployeeCertificate" />
+    <el-dialog v-model="previewCertificateOpen" title="预检证书详情" width="min(840px, 95vw)" append-to-body
+      @closed="previewCertificate = undefined">
+      <X509Cert v-if="previewCertificate?.certificatePem" :cert-pem="previewCertificate.certificatePem" />
+    </el-dialog>
   </el-card>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue';
 import RaCertDetailDialog from '../components/RaCertDetailDialog.vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -84,9 +95,11 @@ import {
   previewLegacyEmployeeCerts,
   type LegacyImportResult,
   type LegacyLedgerRow,
-  type LegacyPreview
+  type LegacyPreview,
+  type LegacyPreviewRow
 } from '@/api/ra/legacyEmployeeCert';
 
+const X509Cert = defineAsyncComponent(() => import('@/components/X509Cert/index.vue'));
 const picker = ref<HTMLInputElement>();
 const archive = ref<File>();
 const preview = ref<LegacyPreview>();
@@ -99,6 +112,12 @@ const previewPage = ref(1);
 const previewPageSize = ref(30);
 const ledgerPageSize = ref(30);
 const certificateDetail = ref<InstanceType<typeof RaCertDetailDialog>>();
+const previewCertificateOpen = ref(false);
+const previewCertificate = ref<LegacyPreviewRow>();
+function openPreviewCertificate(row: LegacyPreviewRow) {
+  previewCertificate.value = row;
+  previewCertificateOpen.value = true;
+}
 const ledgerFilter = ref('');
 const ledgerPage = ref(1);
 const ledgerLoading = ref(false);

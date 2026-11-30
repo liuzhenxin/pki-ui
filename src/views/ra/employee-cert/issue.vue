@@ -325,14 +325,16 @@
         </el-table-column>
       </el-table>
       <template v-if="taskDetail.task && taskDetail.certs?.some(cert => cert.issueStatus === 'ISSUED')" #footer>
-        <el-button
-          v-hasPermi="['ra:employee-cert:distribute']"
-          icon="Promotion"
-          @click="distributeTask(taskDetail.task)"
-        >批量分发</el-button>
-        <EmployeeCertificateDownloadMenu v-hasPermi="['ra:employee-cert:distribute']" class="ml10" button="primary"
-          :loading="downloadingTask === taskDetail.task.taskNo" :disabled="Boolean(downloadingTask)"
-          @download="downloadTaskPackage(taskDetail.task, $event)" />
+        <el-space :size="12" wrap>
+          <el-button
+            v-hasPermi="['ra:employee-cert:distribute']"
+            icon="Promotion"
+            @click="distributeTask(taskDetail.task)"
+          >批量分发</el-button>
+          <EmployeeCertificateDownloadMenu v-hasPermi="['ra:employee-cert:distribute']" button="primary"
+            :loading="downloadingTask === taskDetail.task.taskNo" :disabled="Boolean(downloadingTask)"
+            @download="downloadTaskPackage(taskDetail.task, $event)" />
+        </el-space>
       </template>
     </el-drawer>
 

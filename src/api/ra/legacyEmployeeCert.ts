@@ -12,6 +12,7 @@ export interface LegacyPreviewRow {
   account?: string;
   status: string;
   message: string;
+  certificatePem?: string | null;
 }
 
 export interface LegacyPreview {

@@ -111,9 +111,9 @@
         </el-table-column>
         <el-table-column label="操作" fixed="right" width="228" align="center">
           <template #default="{ row }">
-            <span :title="businessCertificateNoticeBlocked(row.notAfter) ? '证书过期已超过一个月，不可发送通知' : '到期提醒'">
+            <span :title="businessCertificateNoticeBlocked(row.notAfter) ? '证书已过期超过30天，不可开启提醒' : '到期提醒'">
               <el-switch v-if="auth.hasPermi('ra:intranet-cert:remind')" size="small" :model-value="row.reminderEnabled"
-                :loading="reminderSaving.has(row.id)" :disabled="businessCertificateNoticeBlocked(row.notAfter)" @change="(value) => toggleReminder(row, !!value)" />
+                :loading="reminderSaving.has(row.id)" :disabled="!row.reminderEnabled && businessCertificateNoticeBlocked(row.notAfter)" @change="(value) => toggleReminder(row, !!value)" />
             </span>
             <CertRowAction label="查看详情" icon="View" @click="openDetail(row)" />
             <CertRowAction v-if="row.sourceType === 'ISSUED' && row.sourceCertId" label="下载证书" icon="Download"
@@ -127,7 +127,7 @@
               </template>
             </CertRowAction>
             <CertRowAction v-if="auth.hasPermi('ra:intranet-cert:edit')" label="修改" icon="Edit" @click="openEdit(row)" />
-            <CertRowAction v-if="auth.hasPermi('ra:intranet-cert:remind')" :label="businessCertificateNoticeBlocked(row.notAfter) ? '证书过期已超过一个月，不可发送通知' : '发送通知'" icon="Message"
+            <CertRowAction v-if="auth.hasPermi('ra:intranet-cert:remind')" :label="businessCertificateNoticeBlocked(row.notAfter) ? '证书已过期超过30天，不可发送通知' : '发送通知'" icon="Message"
               :disabled="sendingNotice || businessCertificateNoticeBlocked(row.notAfter)" @click="sendNotice(row)" />
             <CertRowAction v-if="auth.hasPermi('ra:intranet-cert:remove')" label="删除" type="danger" icon="Delete" @click="handleRemove(row)" />
           </template>
@@ -536,7 +536,7 @@ async function handleRemove(row: IntranetCert) {
 
 async function toggleReminder(row: IntranetCert, value: boolean) {
   const id = row.id;
-  if (id == null || reminderSaving.has(id) || businessCertificateNoticeBlocked(row.notAfter)) return;
+  if (id == null || reminderSaving.has(id) || (value && businessCertificateNoticeBlocked(row.notAfter))) return;
   reminderSaving.add(id);
   try {
     const expired = value && businessCertificateExpired(row.notAfter);
@@ -675,11 +675,12 @@ useRaListRefreshOnReturn(loadList);
     margin-bottom: 12px;
   }
   .query-form {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: 12px 16px;
 
     :deep(.el-form-item) {
+      flex: 0 0 min(100%, 310px);
       min-width: 0;
       margin-bottom: 0;
     }
@@ -691,7 +692,9 @@ useRaListRefreshOnReturn(loadList);
     }
 
     .query-actions {
-      grid-column: -2 / -1;
+      flex: 0 0 auto;
+      margin-inline-start: auto;
+      max-width: 100%;
     }
 
     .query-actions :deep(.el-form-item__content) {
@@ -717,7 +720,7 @@ useRaListRefreshOnReturn(loadList);
   .ledger-toolbar-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 12px;
   }
 
   .cert-table {
