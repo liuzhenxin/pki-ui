@@ -28,7 +28,6 @@
       </div>
     </div>
     <div ref="employeeLayout" class="employee-layout" :style="{ '--org-width': `${orgWidth}px` }">
-      <aside class="org-column">
         <el-card shadow="never" class="org-panel">
           <template #header>
             <div class="panel-header">
@@ -88,10 +87,7 @@
           @keydown.left.prevent="resizeOrgBy(-24)"
           @keydown.right.prevent="resizeOrgBy(24)"
         />
-      </aside>
-
-      <div ref="employeeColumn" class="employee-column">
-        <el-card shadow="never" class="employee-panel">
+        <el-card ref="employeeColumn" shadow="never" class="employee-panel">
           <div v-if="selectedOrg" class="org-selection">
             <span class="org-selection-label">当前部门</span>
             <span class="org-selection-path">{{ selectedOrg.path }}</span>
@@ -211,7 +207,7 @@
             </el-table-column>
           </el-table>
 
-          <div v-if="total > 0" class="pagination-container employee-pagination">
+          <div v-if="total > 0" class="employee-pagination">
             <el-pagination
               :current-page="queryParams.pageNum"
               :page-size="queryParams.pageSize"
@@ -233,7 +229,6 @@
             </el-pagination>
           </div>
         </el-card>
-      </div>
     </div>
 
     <RaCertDetailDialog ref="employeeCertDetail" :load-detail="getRaCert" />
@@ -661,7 +656,7 @@ const localSelected = computed(() => queryParams.source === 'LOCAL');
 const defaultOrgExpanded = [ALL_ORG_ID];
 const orgSearchLimit = 100;
 const employeeLayout = ref<HTMLElement>();
-const employeeColumn = ref<HTMLElement>();
+const employeeColumn = ref<InstanceType<typeof import('element-plus').ElCard>>();
 const employeePagerCount = ref(7);
 const employeePageItems = computed(() => {
   const last = Math.ceil(total.value / queryParams.pageSize);
@@ -1585,7 +1580,7 @@ onMounted(() => {
     employeeColumnObserver = new ResizeObserver(([entry]) => {
       employeePagerCount.value = entry.contentRect.width < 820 ? 5 : 7;
     });
-    employeeColumnObserver.observe(employeeColumn.value);
+    employeeColumnObserver.observe(employeeColumn.value.$el);
   }
   loadSummary();
   loadSyncConfig();
@@ -1618,41 +1613,45 @@ useRaListRefreshOnReturn(() => {
 .fawvw-employee-page {
   .employee-layout {
     display: grid;
+    position: relative;
     grid-template-columns: clamp(240px, var(--org-width), min(640px, calc(100% - 436px))) minmax(0, 1fr);
     gap: 16px;
     align-items: stretch;
   }
 
-  .org-column,
-  .employee-column {
-    min-width: 0;
-  }
-
   .org-panel,
   .employee-panel {
+    min-inline-size: 0;
+    min-block-size: 0;
     border-radius: 6px;
-  }
-
-  .org-column {
-    position: relative;
-  }
-
-  .org-panel {
-    position: absolute;
-    inset: 0;
     display: flex;
     flex-direction: column;
+
+    > :not(.el-card__body) {
+      flex: none;
+    }
 
     :deep(.el-card__body) {
       display: flex;
       flex-direction: column;
       min-height: 0;
-      flex: 1;
+      flex: 1 1 auto;
+    }
+  }
+
+  .org-panel {
+    :deep(.el-card__header) {
+      padding-inline: 12px;
+    }
+
+    :deep(.el-card__body) {
+      padding: 12px 12px 0;
     }
   }
 
   .org-resize-handle {
     position: absolute;
+    grid-area: 1 / 1;
     z-index: 1;
     inset: 0 -14px 0 auto;
     width: 14px;
@@ -1663,7 +1662,7 @@ useRaListRefreshOnReturn(() => {
 
     &::before {
       content: '';
-      width: 3px;
+      width: 2px;
       height: 34px;
       border-radius: 2px;
       background: var(--el-border-color);
@@ -1693,7 +1692,11 @@ useRaListRefreshOnReturn(() => {
 
   .org-viewport,
   .org-results {
-    min-height: 0;
+    // Keep long trees from determining the height of the shared grid row.
+    contain: size;
+    flex: 1 1 auto;
+    min-block-size: min(6rem, 20dvh);
+    max-block-size: 60dvh;
     overflow: auto;
     scrollbar-gutter: stable;
   }
@@ -1708,7 +1711,7 @@ useRaListRefreshOnReturn(() => {
     min-width: 100%;
 
     :deep(.el-tree-node__content) {
-      padding-right: 12px;
+      padding-right: 4px;
       white-space: nowrap;
     }
   }
@@ -1877,6 +1880,7 @@ useRaListRefreshOnReturn(() => {
   }
 
   .employee-pagination {
+    padding-top: 12px;
     max-width: 100%;
     overflow-x: auto;
 
@@ -1980,10 +1984,7 @@ useRaListRefreshOnReturn(() => {
   .fawvw-employee-page {
     .employee-layout {
       grid-template-columns: minmax(0, 1fr);
-    }
-
-    .org-panel {
-      position: static;
+      grid-template-rows: auto auto;
     }
 
     .org-resize-handle {
@@ -1992,7 +1993,8 @@ useRaListRefreshOnReturn(() => {
 
     .org-viewport,
     .org-results {
-      max-height: 280px;
+      contain: none;
+      max-block-size: 40dvh;
     }
   }
 }
