@@ -1,8 +1,161 @@
 import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc';
+import { parse, compileScript, compileStyle, compileTemplate } from '@vue/compiler-sfc';
+import { compileString } from 'sass';
 import ts from 'typescript';
 import * as vue from 'vue';
+
+test.use({ channel: process.env.PLAYWRIGHT_CHANNEL });
+
+test('employee cards align while the tree scrolls, the table changes page and the splitter moves', async ({ page }) => {
+  const source = readFileSync(new URL('../src/views/ra/employee/index.vue', import.meta.url), 'utf8');
+  const { descriptor } = parse(source);
+  const { css } = compileString(descriptor.styles[0].content);
+  const scope = 'data-v-employee-panels';
+  const styles = compileStyle({ source: css, filename: 'employee/index.vue', id: scope, scoped: true });
+  expect(styles.errors).toEqual([]);
+  const dragStart = source.indexOf('function setOrgWidth(');
+  const dragEnd = source.indexOf('const loading =', dragStart);
+  const drag = ts.transpileModule(source.slice(dragStart, dragEnd), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const node = '可横向滚动的测试组织路径'.repeat(12);
+  const row = '<p>' + node + '</p>';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.setContent(`
+    <style>
+      * { box-sizing: border-box } body { margin: 0 } .app-container { padding: 20px }
+      aside { background: #eef1f6; padding: 8px 24px; margin-bottom: 20px }
+      .el-card { border: 1px solid #dcdfe6; background: white }
+      .el-card__header { padding: 12px 20px; border-bottom: 1px solid #dcdfe6 }
+      .el-card__body { padding: 20px }
+      #records { overflow: auto }
+    </style>
+    <header style="height: 58px"></header>
+    <div ${scope} class="app-container fawvw-employee-page">
+      <div ${scope} class="summary-strip">员工统计</div>
+      <div ${scope} class="employee-layout" style="--org-width: 300px">
+          <div ${scope} class="el-card org-panel">
+            <header class="el-card__header">组织科室</header>
+            <div class="el-card__body">
+              <input placeholder="搜索科室">
+              <div ${scope} class="org-body">
+                <div ${scope} class="org-viewport">
+                  <div ${scope} class="org-tree"><details open><summary>展开组织</summary>${row.repeat(42)}</details></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div ${scope} class="org-resize-handle" role="separator" tabindex="0"></div>
+          <div ${scope} class="el-card employee-panel">
+            <div class="el-card__body">
+              <div ${scope} id="records" class="employee-table"></div>
+              <div ${scope} class="employee-pagination"><button id="page">下一页</button></div>
+            </div>
+          </div>
+      </div>
+    </div>
+  `);
+  await page.addStyleTag({ content: styles.code });
+  await page.addScriptTag({ content: `
+    const root = document.querySelector('.fawvw-employee-page');
+    const layout = root.querySelector('.employee-layout');
+    const handle = root.querySelector('.org-resize-handle');
+    const records = root.querySelector('#records');
+    const maxOrgWidth = { value: 640 };
+    let orgResizeStart;
+    const orgWidth = {
+      get value() { return parseFloat(layout.style.getPropertyValue('--org-width')); },
+      set value(value) { layout.style.setProperty('--org-width', value + 'px'); }
+    };
+    ${drag}
+    handle.addEventListener('pointerdown', startOrgResize);
+    handle.addEventListener('pointermove', moveOrgResize);
+    const sizePage = () => root.style.setProperty('--employee-available-height', (innerHeight - root.getBoundingClientRect().top) + 'px');
+    window.addEventListener('resize', sizePage);
+    sizePage();
+    root.querySelector('#page').onclick = () => { records.innerHTML = '<p>员工</p>'.repeat(45); };
+  ` });
+  const left = page.locator('.org-panel');
+  const right = page.locator('.employee-panel');
+  const viewport = page.locator('.org-viewport');
+  const aligned = async () => {
+    const [a, b] = await Promise.all([left.boundingBox(), right.boundingBox()]);
+    expect(a!.y).toBeCloseTo(b!.y, 0);
+    expect(a!.y + a!.height).toBeCloseTo(b!.y + b!.height, 0);
+  };
+  await aligned();
+  expect(await left.evaluate((el) => el.parentElement === document.querySelector('.employee-layout'))).toBe(true);
+  expect(await left.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(255, 255, 255)');
+  const overflow = await viewport.evaluate((element) => ({
+    x: element.scrollWidth > element.clientWidth, y: element.scrollHeight > element.clientHeight
+  }));
+  expect(overflow).toEqual({ x: true, y: true });
+  const viewportBottom = await viewport.evaluate((el) => el.getBoundingClientRect().bottom);
+  const cardBodyBottom = await left.locator('.el-card__body').evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(viewportBottom).toBeCloseTo(cardBodyBottom, 0);
+  const search = left.getByPlaceholder('搜索科室');
+  const searchTop = (await search.boundingBox())!.y;
+  await viewport.evaluate((element) => { element.scrollTo(80, 160); });
+  expect(await viewport.evaluate((element) => element.scrollLeft > 0 && element.scrollTop > 0)).toBe(true);
+  expect((await search.boundingBox())!.y).toBeCloseTo(searchTop, 0);
+  await viewport.evaluate((element) => { element.scrollTo(0, 0); });
+
+  await page.getByText('展开组织').click();
+  await aligned();
+  expect(await viewport.evaluate((el) => el.getBoundingClientRect().bottom)).toBeCloseTo(viewportBottom, 0);
+  await page.setViewportSize({ width: 1150, height: 690 });
+  await aligned();
+  const handle = (await page.getByRole('separator').boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2 + 55, handle.y + handle.height / 2);
+  await page.mouse.up();
+  expect((await left.boundingBox())!.width).toBeCloseTo(355, 0);
+  await page.getByRole('button', { name: '下一页' }).click();
+  await aligned();
+  const pager = (await page.locator('.employee-pagination').boundingBox())!;
+  const rightBox = (await right.boundingBox())!;
+  expect(rightBox.y + rightBox.height - pager.y - pager.height).toBeLessThanOrEqual(22);
+
+  await page.locator('.fawvw-employee-page').evaluate((el) => { el.style.zoom = '1.1'; });
+  await aligned();
+  await page.locator('.fawvw-employee-page').evaluate((el) => { el.style.zoom = ''; });
+  await page.setViewportSize({ width: 1150, height: 520 });
+  await aligned();
+
+  await page.setViewportSize({ width: 700, height: 620 });
+  await expect(page.getByRole('separator')).toBeHidden();
+  expect((await right.boundingBox())!.y).toBeGreaterThan((await left.boundingBox())!.y);
+});
+
+
+test('employee display departments reparent online nodes and keep Other outside system assignments', () => {
+  const source = readFileSync(new URL('../src/views/ra/employee/index.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('function employeeDisplayDepartments(');
+  const end = source.indexOf('const orgTreeData =', start);
+  const script = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const project = new Function('EMPLOYEE_OTHER_ID', script + '\nreturn employeeDisplayDepartments;')('-1');
+  const node = (id: string, label: string, children = []) => ({ id, label, children, depth: 1, childCount: children.length });
+  const leaf = node('30', '科室');
+  const realOther = node('40', '其他');
+  const original = [
+    { ...node('10', '原父节点'), children: [leaf, realOther] },
+    node('20', '一汽大众有限公司'),
+  ];
+  const online = [
+    { ...node('old', '原父节点'), systemDepartmentId: '10', activeStatus: 'A' },
+    {
+      ...node('new', '一汽大众有限公司'), systemDepartmentId: '20', activeStatus: 'A', children: [
+        { ...node('leaf', '科室'), systemDepartmentId: '30', activeStatus: 'A' },
+        { ...node('__FAW_OTHER__', '其他'), systemDepartmentId: '40', activeStatus: 'I' },
+      ],
+    },
+  ];
+  const display = project(original, online, true);
+  expect(display[0].children).toEqual([]);
+  expect(display[1].children.map(item => item.id)).toEqual(['30', '-1']);
+  expect(original[0].children.map(item => item.id)).toEqual(['30', '40']);
+  expect(project(original, online, false)[1].children.map(item => item.id)).toEqual(['30']);
+});
 
 test('synchronization records expose the old and new employee numbers', () => {
   const filename = 'employee/index.vue';
@@ -27,9 +180,48 @@ test('employee details order profile fields and keep AD history below certificat
   expect(profile).toContain('优先按工号匹配');
   expect(profile).toContain('label-width="9rem"');
   expect(qualification).toContain('label-width="9rem"');
-  expect(qualification).toMatch(/employee-ad-summary"[^>]+label-width="12em"/);
-  expect(source).toMatch(/employee-ad-summary\s*\{[\s\S]*?:deep\(\.el-descriptions__label\)\s*\{\s*white-space: nowrap;/);
+  expect(qualification).toMatch(/employee-ad-summary"[^>]+:column="1" border/);
+  expect(source).toMatch(/employee-ad-summary\s*\{[\s\S]*?:deep\(\.el-descriptions__table\)\s*\{\s*table-layout: auto;/);
+  expect(source).toMatch(/employee-ad-summary\s*\{[\s\S]*?:deep\(\.el-descriptions__label\)\s*\{\s*width: 1%;/);
+  expect(source).toMatch(/\.employee-detail-descriptions\s*\{[\s\S]*?:deep\(\.el-descriptions__label\)\s*\{\s*white-space: nowrap;/);
   expect(qualification).toMatch(/名下证书[\s\S]*?<EmployeeCertificateInventory[\s\S]*?AD 上传记录[\s\S]*?<el-table/);
+});
+
+test('AD certificate lookup opens only for certificates and ignores a closed employee request', async () => {
+  const source = readFileSync(new URL('../src/views/ra/components/EmployeeAdCertificatesDialog.vue', import.meta.url), 'utf8');
+  const script = parse(source).descriptor.scriptSetup!.content;
+  const logic = script.slice(script.indexOf('const fields'), script.indexOf('function download'));
+  const compile = ts.transpileModule(logic + '\nreturn { open, cancel, visible, activeField };', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const infos: string[] = [];
+  const errors: string[] = [];
+  const dialog = new Function('ref', 'ElMessage', compile)(vue.ref, {
+    info: (message: string) => infos.push(message),
+    error: (message: string) => errors.push(message)
+  });
+  const empty = { userCertificate: [], userSMIMECertificate: [] };
+  let reply!: (data: typeof empty) => void;
+  const pending = dialog.open(() => new Promise(resolve => { reply = resolve; }));
+  expect(dialog.visible.value).toBe(false);
+  reply(empty);
+  await pending;
+  expect(dialog.visible.value).toBe(false);
+  expect(infos).toEqual(['当前用户无证书']);
+  await dialog.open(async () => { throw new Error('AD 中未找到匹配邮箱的用户'); });
+  expect(dialog.visible.value).toBe(false);
+  expect(errors).toEqual(['AD 中未找到匹配邮箱的用户']);
+  const success = { ...empty, userSMIMECertificate: ['CERTIFICATE'] };
+  await dialog.open(async () => success);
+  expect(dialog.visible.value).toBe(true);
+  expect(dialog.activeField.value).toBe('userSMIMECertificate');
+  dialog.cancel();
+  const obsolete = dialog.open(() => new Promise(resolve => { reply = resolve; }));
+  dialog.cancel();
+  reply(empty);
+  await obsolete;
+  expect(dialog.visible.value).toBe(false);
+  expect(infos).toHaveLength(1);
 });
 
 function pageHarness(initial: any = { status: 'RUNNING', taskNo: 'EMP-test' }) {
@@ -69,6 +261,7 @@ function pageHarness(initial: any = { status: 'RUNNING', taskNo: 'EMP-test' }) {
   const requireMock = (name: string) => {
     if (name === 'vue') return { ...vue, onMounted: () => {}, onActivated: () => {}, onDeactivated: () => {}, onUnmounted: (callback: () => void) => unmountCallbacks.push(callback) };
     if (name === 'vue-router') return { useRouter: () => ({}), useRoute: () => ({ path: '', query: {} }) };
+    if (name === '@vueuse/core') return { useElementBounding: () => ({ top: vue.ref(0) }), useWindowSize: () => ({ height: vue.ref(800) }) };
     if (name === '@/hooks/useRaListRefreshOnReturn') return { useRaListRefreshOnReturn: () => {} };
     if (name === 'element-plus') return { ElMessage: message };
     if (name === '@/api/ra/employee') return api;
@@ -89,6 +282,7 @@ function pageHarness(initial: any = { status: 'RUNNING', taskNo: 'EMP-test' }) {
     ) {
       return {};
     }
+    if (name === '../components/EmployeeAdCertificatesDialog.vue') return {};
     throw new Error(`Unexpected import: ${name}`);
   };
   new Function('require', 'module', 'exports', 'setTimeout', 'clearTimeout', code)(

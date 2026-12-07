@@ -55,6 +55,7 @@ export interface EmployeeDistributionBatch {
 }
 
 export interface EmployeeDistributionBatchItem {
+  id?: number | string;
   schemeName?: string;
   schemeRevision?: string;
   certId: number | string;
@@ -676,6 +677,7 @@ export interface EmployeeAdPublication {
   operator?: number | string;
   employeeName?: string;
   domainAccount?: string;
+  recipientEmail?: string;
 }
 
 const employeeAdPath = '/ra/v1/employee-certs/ad';
@@ -697,6 +699,16 @@ export function testEmployeeAdConfig(config: EmployeeAdConfig, email: string, fi
 export const queueEmployeeAdBatch = (ids: (number | string)[]): Promise<Result<string>> =>
   request({ url: employeeAdPath + '/batches', method: 'post', data: ids });
 
+export type EmployeeAdCurrentCertificates = Record<'userCertificate' | 'userSMIMECertificate', string[]>;
+
+export const readEmployeeAdTestCertificates = (config: EmployeeAdConfig, email: string): Promise<Result<EmployeeAdCurrentCertificates>> =>
+  request({ url: employeeAdPath + '/test/current-certificates', method: 'post', data: { config, email }, timeout: 35_000,
+    headers: { sensitive: true, repeatSubmit: false, hideErrorNotify: true } });
+
+export const readEmployeeAdCertificates = (employeeId: number | string): Promise<Result<EmployeeAdCurrentCertificates>> =>
+  request({ url: employeeAdPath + '/employees/' + encodeURIComponent(employeeId) + '/current-certificates', method: 'get', timeout: 35_000,
+    headers: { sensitive: true, hideErrorNotify: true } });
+
 export const queueEmployeeAdCertificate = (employeeId: number | string, certId: number | string): Promise<Result<string>> =>
   request({ url: employeeAdPath + '/employees/' + encodeURIComponent(employeeId) + '/certificates/' + encodeURIComponent(certId), method: 'post' });
 
@@ -705,3 +717,6 @@ export const getEmployeeAdHistory = (employeeId: number | string): Promise<Resul
 
 export const getEmployeeAdBatch = (batchNo: string): Promise<Result<EmployeeAdPublication[]>> =>
   request({ url: employeeAdPath + '/batches/' + encodeURIComponent(batchNo), method: 'get', headers: { hideErrorNotify: true } });
+
+export const retryEmployeeAdBatch = (batchNo: string, ids: (number | string)[]): Promise<Result<boolean>> =>
+  request({ url: employeeAdPath + '/batches/' + encodeURIComponent(batchNo) + '/retry', method: 'post', data: ids });

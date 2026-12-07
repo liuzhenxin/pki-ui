@@ -46,6 +46,7 @@ export interface RaApplyVO {
   signProfileName?: string;
   encryptProfileId?: string | number;
   encryptProfileName?: string;
+  pairDisplayName?: string | null;
   status: number;
   statusName: string;
   requestSubject?: string;
@@ -68,6 +69,10 @@ export function getRaApply(id: string | number): Promise<Result<RaApplyVO>> {
     url: `/ra/v1/applies/${id}`,
     method: 'get'
   }) as any;
+}
+
+export function deleteRaApply(id: string | number): Promise<Result<void>> {
+  return request({ url: `/ra/v1/applies/${id}`, method: 'delete' }) as any;
 }
 
 export function saveRaApply(data: RaApplyForm): Promise<Result<void>> {

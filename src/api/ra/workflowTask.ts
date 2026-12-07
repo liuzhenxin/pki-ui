@@ -63,6 +63,7 @@ export interface RaOperationCert {
   deptName?: string;
   notAfter?: string;
   statusName?: string;
+  certPairId?: string | number;
 }
 
 export interface RaOperationSubmitForm {

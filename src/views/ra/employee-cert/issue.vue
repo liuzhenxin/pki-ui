@@ -458,7 +458,10 @@
         </el-table-column>
         <el-table-column v-if="form.issuanceMode === 'RENEW'" label="使用原证" width="103" fixed="right" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" :disabled="keyChoice === row.id" @click="keyChoice = row.id">
+            <el-tag v-if="automaticCandidateId === row.id" type="success" title="制作时优先尝试此原证书，密钥不可恢复时继续按原顺序匹配">
+              自动选择
+            </el-tag>
+            <el-button v-else link type="primary" :disabled="keyChoice === row.id" @click="keyChoice = row.id">
               {{ keyChoice === row.id ? '已选择' : '续签' }}
             </el-button>
           </template>
@@ -911,6 +914,12 @@ function loadIssuedDetail(id: string | number) {
 }
 
 const keyChoice = ref('AUTO');
+const automaticCandidateId = computed(() => {
+  const expiry = validityPreview.value.expiry;
+  if (form.issuanceMode !== 'RENEW' || keyChoice.value !== 'AUTO' || !expiry) return undefined;
+  // The API already returns candidates in production order. Recovery is verified during production.
+  return keys.value.find((candidate) => Date.parse(candidate.notAfter) < expiry.getTime())?.id;
+});
 const productionChoices = ref<Record<string, EmployeeProductionChoice>>({});
 let keyRequestId = 0;
 const employeesWithCandidates = ref<Set<string>>();

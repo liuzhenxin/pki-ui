@@ -19,7 +19,7 @@
           <el-input v-model="queryParams.subject" clearable placeholder="请输入主体名称" />
         </el-form-item>
         <el-form-item label="状态">
-          <el-select v-model="queryParams.status" clearable placeholder="请选择状态">
+          <el-select v-model="queryParams.status" :clearable="action !== 'unfreeze'" :disabled="action === 'unfreeze'" placeholder="全部">
             <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </el-form-item>
@@ -157,6 +157,7 @@ const actionMeta = {
     icon: 'Timer',
     statusOptions: [
       { label: '有效', value: 'valid' },
+      { label: '即将到期', value: 'expiring' },
       { label: '已过期', value: 'expired' }
     ]
   },
@@ -166,7 +167,7 @@ const actionMeta = {
     icon: 'Refresh',
     statusOptions: [
       { label: '有效', value: 'valid' },
-      { label: '已过期', value: 'expired' }
+      { label: '即将到期', value: 'expiring' }
     ]
   },
   freeze: {
@@ -213,7 +214,7 @@ const queryParams = reactive({
   pageSize: 10,
   serialNumber: '',
   subject: '',
-  status: ''
+  status: props.action === 'unfreeze' ? 'frozen' : ''
 });
 
 const form = reactive({
@@ -237,7 +238,9 @@ const title = computed(() => meta.value.title);
 const subtitle = computed(() => meta.value.subtitle);
 const actionName = computed(() => title.value.replace('证书', ''));
 const buttonIcon = computed(() => meta.value.icon);
-const statusOptions = computed(() => meta.value.statusOptions);
+const statusOptions = computed(() =>
+  action.value === 'unfreeze' ? meta.value.statusOptions : [{ label: '全部', value: '' }, ...meta.value.statusOptions]
+);
 const operationType = computed(() => `cert_${action.value}`);
 
 function parsePage(res: any) {
@@ -290,7 +293,7 @@ function resetQuery() {
   queryParams.pageNum = 1;
   queryParams.serialNumber = '';
   queryParams.subject = '';
-  queryParams.status = '';
+  queryParams.status = action.value === 'unfreeze' ? 'frozen' : '';
   handleQuery();
 }
 
@@ -338,10 +341,22 @@ async function confirmSubmit() {
     ElMessage.warning('续期后的失效时间必须晚于原证书失效时间');
     return;
   }
+  const lifecycle = ['revoke', 'freeze', 'unfreeze'].includes(action.value);
+  const selectedById = new Map(selectedRows.value.map((row) => [String(row.id), row]));
+  const duplicateIds = new Set<string>();
+  if (lifecycle) {
+    for (const row of selectedRows.value) {
+      const pair = row.certPairId == null ? undefined : selectedById.get(String(row.certPairId));
+      if (!pair || String(row.id) === String(pair.id)) continue;
+      if (pair.certPairId != null && String(pair.certPairId) !== '0' && String(pair.certPairId) !== String(row.id)) continue;
+      duplicateIds.add(String(row.id) > String(pair.id) ? String(row.id) : String(pair.id));
+    }
+  }
+  const submitRows = selectedRows.value.filter((row) => !duplicateIds.has(String(row.id)));
   submitLoading.value = true;
   try {
     const results = await Promise.all(
-      selectedRows.value.map((row) =>
+      submitRows.map((row) =>
         submitRaOperation({
           operationType: operationType.value,
           certId: row.id,

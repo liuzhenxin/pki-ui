@@ -1,25 +1,28 @@
 <template>
-  <div class="layout-search-dialog">
-    <el-dialog v-model="state.isShowSearch" destroy-on-close :show-close="false">
-      <template #footer>
-        <el-autocomplete
-          ref="layoutMenuAutocompleteRef"
-          v-model="state.menuQuery"
-          :fetch-suggestions="menuSearch"
-          placeholder="搜索"
-          :fit-input-width="true"
-          @select="onHandleSelect"
-        >
-          <template #prefix>
-            <svg-icon class-name="search-icon" icon-class="search" />
-          </template>
-          <template #default="{ item }">
-            <div>
-              <svg-icon :icon-class="item.icon" class="mr5" />
-              {{ item.title }}
-            </div>
-          </template>
-        </el-autocomplete>
+  <div class="layout-search-dialog" :class="{ 'layout-search-local': localItems }">
+    <el-dialog v-model="state.isShowSearch" title="搜索" destroy-on-close :show-close="false" :width="localItems ? 'min(560px, 90vw)' : undefined">
+      <template #[searchSlot]>
+        <div class="search-controls" :class="{ 'search-controls-local': localItems }">
+          <el-autocomplete
+            ref="layoutMenuAutocompleteRef"
+            v-model="state.menuQuery"
+            :fetch-suggestions="menuSearch"
+            placeholder="搜索"
+            :fit-input-width="true"
+            @select="onHandleSelect"
+          >
+            <template #prefix>
+              <svg-icon class-name="search-icon" icon-class="search" />
+            </template>
+            <template #default="{ item }">
+              <div>
+                <svg-icon :icon-class="item.icon" class="mr5" />
+                {{ item.title }}
+              </div>
+            </template>
+          </el-autocomplete>
+          <el-button v-if="localItems" @click="closeSearch">关闭</el-button>
+        </div>
       </template>
     </el-dialog>
   </div>
@@ -40,6 +43,9 @@ type SearchState<T = any> = {
   menuQuery: string;
   menuList: T[];
 };
+const props = defineProps<{ localItems?: { path: string; title: string; icon: string }[] }>();
+const searchSlot = computed(() => (props.localItems ? 'default' : 'footer'));
+const emit = defineEmits<{ selectLocal: [path: string] }>();
 // 定义变量内容
 const layoutMenuAutocompleteRef = ref();
 const router = useRouter();
@@ -54,10 +60,10 @@ const state = reactive<SearchState>({
 const openSearch = () => {
   state.menuQuery = '';
   state.isShowSearch = true;
-  state.menuList = generateRoutes(routes.value as any);
+  state.menuList = props.localItems ?? generateRoutes(routes.value as any);
   nextTick(() => {
     setTimeout(() => {
-      layoutMenuAutocompleteRef.value.focus();
+      layoutMenuAutocompleteRef.value?.focus();
     });
   });
 };
@@ -113,7 +119,9 @@ const generateRoutes = (routes: RouteRecordRaw[], basePath = '', prefixTitle: st
 // 当前菜单选中时
 const onHandleSelect = (val: any) => {
   const paths = val.path;
-  if (isHttp(paths)) {
+  if (props.localItems) {
+    if (props.localItems.some((item) => item.path === paths)) emit('selectLocal', paths);
+  } else if (isHttp(paths)) {
     // http(s):// 路径新窗口打开
     const pindex = paths.indexOf('http');
     window.open(paths.substring(pindex, paths.length), '_blank');
@@ -131,7 +139,7 @@ defineExpose({
 </script>
 
 <style lang="scss" scoped>
-.layout-search-dialog {
+.layout-search-dialog:not(.layout-search-local) {
   position: relative;
   :deep(.el-dialog) {
     padding: 0;
@@ -147,12 +155,27 @@ defineExpose({
       top: -53vh;
     }
   }
-  :deep(.el-autocomplete) {
-    width: 560px;
+  .search-controls {
+    width: min(560px, 90vw);
     position: absolute;
     top: 150px;
     left: 50%;
     transform: translateX(-50%);
+
+    :deep(.el-autocomplete) {
+      width: 100%;
+    }
+  }
+}
+
+.search-controls-local {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  :deep(.el-autocomplete) {
+    flex: 1;
+    min-width: 0;
   }
 }
 </style>

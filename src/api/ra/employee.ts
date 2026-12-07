@@ -157,6 +157,8 @@ export function getFawvwEmployeeIdByApplicant(userId: number | string): Promise<
 }
 
 export interface FawvwOrgNode {
+  systemDepartmentId?: string;
+  activeStatus?: string;
   id: string;
   parentId?: string;
   label: string;
@@ -256,7 +258,7 @@ export function pageFawvwEmployees(query: FawvwEmployeeQuery): Promise<Result<an
 }
 
 export type EmployeeDirectoryRow = { employee?: FawvwEmployee; applicant: RaApplicantUserInfo; name: string; source: 'API' | 'LOCAL'; eligible: boolean; localRecoveryRequired?: boolean };
-export type EmployeeDirectoryQuery = FawvwEmployeeQuery & { source?: string; userCategory?: string; mobile?: string };
+export type EmployeeDirectoryQuery = FawvwEmployeeQuery & { source?: string; userCategory?: string; mobile?: string; includeEmployeeOther?: boolean };
 
 export function getEmployeeDirectoryDetails(userId: number | string): Promise<Result<{ person: EmployeeDirectoryRow; activity: EmployeeActivity }>> {
   return request({ url: `/ra/v1/employees/directory/${userId}`, method: 'get' }) as any;

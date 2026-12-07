@@ -1,7 +1,9 @@
 <template>
   <div>
     <el-dropdown trigger="click" @command="handleSetSize">
-      <div class="size-icon--style">
+      <div class="size-icon--style" role="button" tabindex="0" aria-label="布局大小"
+        @keydown.enter.prevent="($event.currentTarget as HTMLElement).click()"
+        @keydown.space.prevent="($event.currentTarget as HTMLElement).click()">
         <svg-icon class-name="size-icon" icon-class="size" />
       </div>
       <template #dropdown>
@@ -18,8 +20,11 @@
 <script setup lang="ts">
 import { useAppStore } from '@/store/modules/app';
 
-const appStore = useAppStore();
-const size = computed(() => appStore.size);
+type LayoutSize = 'large' | 'default' | 'small';
+const props = defineProps<{ modelValue?: LayoutSize }>();
+const emit = defineEmits<{ 'update:modelValue': [value: LayoutSize] }>();
+const appStore = props.modelValue === undefined ? useAppStore() : undefined;
+const size = computed(() => props.modelValue ?? appStore?.size);
 
 const sizeOptions = ref([
   { label: '较大', value: 'large' },
@@ -27,8 +32,9 @@ const sizeOptions = ref([
   { label: '稍小', value: 'small' }
 ]);
 
-const handleSetSize = (size: 'large' | 'default' | 'small') => {
-  appStore.setSize(size);
+const handleSetSize = (size: LayoutSize) => {
+  if (appStore) appStore.setSize(size);
+  else emit('update:modelValue', size);
 };
 </script>
 

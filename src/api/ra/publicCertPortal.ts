@@ -19,6 +19,11 @@ const portalHeaders = (token?: string) =>
       }
     : undefined;
 
+const portalMultipartHeaders = (token: string) => ({
+  ...portalHeaders(token),
+  'Content-Type': 'multipart/form-data'
+});
+
 function unwrap<T>(response: any): T {
   const body = response?.data ?? response;
   const code = body?.code === 'OK' || body?.code === undefined ? 200 : Number(body.code);
@@ -100,7 +105,10 @@ export const getPublicCertPortal = async (token: string, id: number | string): P
   portalRequest(portalClient.get(`/v1/public-certs/portal/${id}`, { headers: portalHeaders(token) }));
 
 export const saveAndSubmitPublicCertPortal = async (token: string, data: PublicCert, files: File[]): Promise<PublicCertDetail> =>
-  portalRequest(portalClient.post('/v1/public-certs/portal', publicCertFormData(data, files), { headers: portalHeaders(token), timeout: 120_000 }));
+  portalRequest(portalClient.post('/v1/public-certs/portal', publicCertFormData(data, files), {
+    headers: portalMultipartHeaders(token),
+    timeout: 120_000
+  }));
 
 export const submitPublicCertPortal = async (token: string, id: number | string): Promise<PublicCert> =>
   portalRequest(portalClient.post(`/v1/public-certs/portal/${id}/submit`, null, { headers: portalHeaders(token) }));
@@ -108,7 +116,10 @@ export const submitPublicCertPortal = async (token: string, id: number | string)
 export const uploadPublicCertPortalAttachment = async (token: string, id: number | string, file: File): Promise<PublicCertAttachment> => {
   const form = new FormData();
   form.append('file', file);
-  return portalRequest(portalClient.post(`/v1/public-certs/portal/${id}/attachments`, form, { headers: portalHeaders(token), timeout: 120_000 }));
+  return portalRequest(portalClient.post(`/v1/public-certs/portal/${id}/attachments`, form, {
+    headers: portalMultipartHeaders(token),
+    timeout: 120_000
+  }));
 };
 
 export async function downloadPublicCertPortalAttachment(token: string, id: number | string, attachmentId: number | string) {

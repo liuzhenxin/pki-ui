@@ -100,6 +100,14 @@ export function getRaCertIssue(businessType: string, businessId: string | number
   }) as any;
 }
 
+export function deleteRaIssueApplication(id: string | number): Promise<Result<void>> {
+  return request({ url: `/ra/v1/cert-issues/applications/${id}`, method: 'delete' }) as any;
+}
+
+export function cancelRaIssueOperation(businessType: string, id: string | number): Promise<Result<void>> {
+  return request({ url: `/ra/v1/cert-issues/operations/${businessType}/${id}`, method: 'delete' }) as any;
+}
+
 export function issueRaCert(businessType: string, businessId: string | number, data: RaCertIssueForm): Promise<Result<RaCertIssueResult>> {
   return request({
     url: `/ra/v1/cert-issues/${businessType}/${businessId}/issue`,
@@ -110,6 +118,14 @@ export function issueRaCert(businessType: string, businessId: string | number, d
 
 export function downloadRaIssuedChain(certId: string | number) {
   return request({ url: `/ra/v1/cert-issues/${certId}/issued-download/p7b`, method: 'get', responseType: 'blob' });
+}
+
+export function downloadRaIssuedPemChain(certId: string | number) {
+  return request({ url: `/ra/v1/cert-issues/${certId}/issued-download/chain.pem`, method: 'get', responseType: 'blob' });
+}
+
+export function downloadRaIssuedEncryptionKey(certId: string | number) {
+  return request({ url: `/ra/v1/cert-issues/${certId}/issued-download/enc.key`, method: 'post', responseType: 'blob' });
 }
 
 export function packageRaIssuedPfx(certId: string | number, form: PfxExportFields, verifyOnly: boolean) {

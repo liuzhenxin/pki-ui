@@ -232,6 +232,7 @@
     </div>
 
     <RaCertDetailDialog ref="employeeCertDetail" :load-detail="getRaCert" />
+    <EmployeeAdCertificatesDialog ref="currentAdCertificates" />
     <LocalDirectoryDialogs
       ref="localDialogs"
       :departments="localDepartments"
@@ -290,11 +291,16 @@
           <el-divider content-position="left">名下证书</el-divider>
           <EmployeeCertificateInventory v-bind="certificateInventory" :ad-upload-enabled="adUploadEnabled && canUploadAd" @upload-ad="uploadEmployeeCertificateToAd" @page-change="changeCertificatePage" @retry="reloadCertificateInventory" @certificate="openCertificate" />
           <template v-if="adUploadEnabled">
-            <el-divider class="employee-ad-divider" content-position="left">AD 上传记录</el-divider>
-            <el-descriptions class="employee-detail-descriptions employee-ad-summary" :column="1" label-width="12em" border>
+            <el-divider class="employee-ad-divider" content-position="left">
+              AD 上传记录
+              <el-tooltip content="查看当前 AD 证书" placement="top">
+                <el-button link type="primary" icon="View" aria-label="查看当前 AD 证书" :loading="currentAdCertificates?.loading" @click="viewAdCertificates" />
+              </el-tooltip>
+            </el-divider>
+            <el-descriptions class="employee-detail-descriptions employee-ad-summary" :column="1" border>
               <el-descriptions-item label="最近成功上传 AD 的证书">
                 <el-button v-if="latestAdSuccess" class="ad-serial" link type="primary" @click="openCertificate(latestAdSuccess.certId)">{{ latestAdSuccess.serialNumber }}</el-button>
-                <span v-else>-</span>
+                <span v-else>{{ adHistoryFailed ? "记录读取失败" : adHistoryLoading ? "正在读取" : "暂无 RA 成功上传记录" }}</span>
               </el-descriptions-item>
               <el-descriptions-item label="最近成功上传 AD 的时间">{{ employeeDetailTime(latestAdSuccess?.sendTime) }}</el-descriptions-item>
             </el-descriptions>
@@ -406,7 +412,7 @@
         <el-form-item label="岗位"><el-input v-model="createForm.jobName" maxlength="128" /></el-form-item>
         <el-form-item label="邮箱"><el-input v-model="createForm.email" maxlength="255" /></el-form-item>
         <el-form-item label="所属部门" required>
-          <el-tree-select v-model="createForm.departmentId" :data="orgTree" :props="orgTreeProps" node-key="id" check-strictly filterable style="width: 100%" placeholder="请选择部门" />
+          <el-tree-select v-model="createForm.departmentId" :data="systemOrgTree" :props="orgTreeProps" node-key="id" check-strictly filterable style="width: 100%" placeholder="请选择部门" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -591,12 +597,13 @@
 import { formatCertificateSubject } from '@/utils/raCertificateSubject';
 import { useRaListRefreshOnReturn } from '@/hooks/useRaListRefreshOnReturn';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue';
-import { getEmployeeAdUploadEnabled, getEmployeeAdHistory, queueEmployeeAdCertificate, type EmployeeAdPublication } from '@/api/ra/employeeCert';
+import { getEmployeeAdUploadEnabled, getEmployeeAdHistory, queueEmployeeAdCertificate, readEmployeeAdCertificates, type EmployeeAdPublication } from '@/api/ra/employeeCert';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useRoute, useRouter } from 'vue-router';
 import FileSaver from 'file-saver';
 import { downloadRaCert, getRaCert } from '@/api/ra/cert';
 import RaCertDetailDialog from '../components/RaCertDetailDialog.vue';
+import EmployeeAdCertificatesDialog from '../components/EmployeeAdCertificatesDialog.vue';
 import { certificateDownloadBlob } from '@/utils/raCertificateDownload';
 import { listDeptSelectTree, removeDept } from '@/api/ra/dept';
 import { getUser, type RaApplicantUserInfo } from '@/api/ra/user';
@@ -630,6 +637,7 @@ import {
   getFawvwSyncConfig,
   getFawvwSyncTask,
   pageEmployeeDirectory,
+  getFawvwOrgTree,
   exportEmployeeDirectory,
   type EmployeeDirectoryQuery,
   getEmployeeDirectoryDetails,
@@ -650,8 +658,11 @@ const localDepartments = shallowRef<RaDeptTreeOption[]>([]);
 const removingDept = ref(false);
 
 const ALL_ORG_ID = '__ALL__';
+const EMPLOYEE_OTHER_ID = '-1';
+const onlineDepartments = shallowRef<FawvwOrgNode[]>([]);
+const showEmployeeOther = ref(false);
 const selectedDirectoryNode = ref(ALL_ORG_ID);
-const selectedLocalDeptId = computed(() => selectedDirectoryNode.value === ALL_ORG_ID ? undefined : selectedDirectoryNode.value);
+const selectedLocalDeptId = computed(() => [ALL_ORG_ID, EMPLOYEE_OTHER_ID].includes(selectedDirectoryNode.value) ? undefined : selectedDirectoryNode.value);
 const localSelected = computed(() => queryParams.source === 'LOCAL');
 const defaultOrgExpanded = [ALL_ORG_ID];
 const orgSearchLimit = 100;
@@ -779,7 +790,16 @@ const configOpen = ref(false);
 const adUploadEnabled = ref(false);
 const employeeCertDetail = ref<InstanceType<typeof RaCertDetailDialog>>();
 const adHistory = ref<EmployeeAdPublication[]>([]);
+const currentAdCertificates = ref<InstanceType<typeof EmployeeAdCertificatesDialog>>();
+
+function viewAdCertificates() {
+  const id = detail.value.id;
+  if (id != null) {
+    void currentAdCertificates.value?.open(async () => unwrap(await readEmployeeAdCertificates(id)));
+  }
+}
 const adHistoryFailed = ref(false);
+const adHistoryLoading = ref(false);
 const adHistoryBusy = ref(false);
 const canUploadAd = computed(() => auth.hasPermi('ra:employee-cert:distribute'));
 const latestAdSuccess = computed(() =>
@@ -795,7 +815,9 @@ async function loadAdHistory() {
   clearTimeout(adHistoryTimer);
   const request = ++adHistoryRequest;
   const id = detail.value.id;
+  adHistoryLoading.value = false;
   if (!id || !detailOpen.value || !adUploadEnabled.value) return;
+  adHistoryLoading.value = true;
   adHistoryFailed.value = false;
   try {
     const response = await getEmployeeAdHistory(id);
@@ -806,10 +828,13 @@ async function loadAdHistory() {
     }
   } catch {
     if (request === adHistoryRequest) adHistoryFailed.value = true;
+  } finally {
+    if (request === adHistoryRequest) adHistoryLoading.value = false;
   }
 }
 
 watch(() => [detailOpen.value, detail.value.id, adUploadEnabled.value] as const, () => {
+  currentAdCertificates.value?.cancel();
   adHistory.value = [];
   void loadAdHistory();
 });
@@ -851,7 +876,8 @@ let numberChangesTaskNo = '';
 let numberChangesRequest = 0;
 const invalidTotal = ref(0);
 const invalidTaskNo = ref('');
-const orgTree = computed(() => directoryDepartments(localDepartments.value, 1));
+const systemOrgTree = computed(() => directoryDepartments(localDepartments.value, 1));
+const orgTree = computed(() => employeeDisplayDepartments(systemOrgTree.value, onlineDepartments.value, showEmployeeOther.value));
 const fetchedApplicant = ref<RaApplicantUserInfo>();
 const linkedApplicant = computed(() => detail.value.applicant || fetchedApplicant.value);
 const applicantDisabled = computed(() => linkedApplicant.value?.status != null && Number(linkedApplicant.value.status) !== 0);
@@ -915,6 +941,76 @@ function directoryDepartments(nodes: RaDeptTreeOption[], depth: number): FawvwOr
     children: directoryDepartments(node.children || [], depth + 1)
   }));
 }
+function employeeDisplayDepartments(system: FawvwOrgNode[], online: FawvwOrgNode[], hasOther: boolean): FawvwOrgNode[] {
+  const nodes = new Map<string, FawvwOrgNode>();
+  const parents = new Map<string, string>();
+  function indexSystem(items: FawvwOrgNode[], parent = '') {
+    for (const item of items) {
+      nodes.set(item.id, { ...item, children: [] });
+      parents.set(item.id, parent);
+      indexSystem(item.children || [], item.id);
+    }
+  }
+  indexSystem(system);
+  const linked = new Set<string>();
+  function indexOnline(items: FawvwOrgNode[]) {
+    for (const item of items) {
+      if (item.systemDepartmentId) linked.add(item.systemDepartmentId);
+      indexOnline(item.children || []);
+    }
+  }
+  indexOnline(online);
+  const systemParents = new Map(parents);
+  let company: string | undefined;
+  function applyOnline(items: FawvwOrgNode[], parent?: string) {
+    for (const item of items) {
+      const id = item.systemDepartmentId;
+      if (item.id === '__FAW_OTHER__') {
+        if (id) nodes.delete(id);
+        continue;
+      }
+      if (item.activeStatus === 'A' && id) {
+        if (nodes.has(id)) {
+          let displayParent = parent;
+          if (!displayParent) {
+            displayParent = systemParents.get(id);
+            while (displayParent && linked.has(displayParent)) displayParent = systemParents.get(displayParent);
+          }
+          parents.set(id, displayParent && nodes.has(displayParent) ? displayParent : '');
+          if (/^一汽大众(?:(?:汽车)?有限公司)?$/u.test(item.label.replace(/[^\p{Script=Han}]/gu, ''))) company = id;
+        }
+        applyOnline(item.children || [], id);
+      } else {
+        applyOnline(item.children || [], parent);
+      }
+    }
+  }
+  applyOnline(online);
+  if (hasOther) {
+    nodes.set(EMPLOYEE_OTHER_ID, { id: EMPLOYEE_OTHER_ID, label: '其他', depth: 1, childCount: 0, children: [] });
+    parents.set(EMPLOYEE_OTHER_ID, company || '');
+  }
+  const roots: FawvwOrgNode[] = [];
+  for (const node of nodes.values()) {
+    const parent = nodes.get(parents.get(node.id) || '');
+    if (parent && parent.id !== node.id) parent.children!.push(node);
+    else roots.push(node);
+  }
+  function updateDepth(items: FawvwOrgNode[], depth: number) {
+    for (const item of items) {
+      item.depth = depth;
+      item.childCount = item.children!.length;
+      updateDepth(item.children!, depth + 1);
+    }
+  }
+  updateDepth(roots, 1);
+  return roots;
+}
+
+function includesEmployeeOther(node?: FawvwOrgNode): boolean {
+  return node?.id === EMPLOYEE_OTHER_ID || (node?.children || []).some(includesEmployeeOther);
+}
+
 const orgTreeData = computed<FawvwOrgNode[]>(() => [
   {
     id: ALL_ORG_ID,
@@ -996,10 +1092,16 @@ const loadOrgTree = async () => {
   orgLoading.value = true;
   orgLoadFailed.value = false;
   try {
-    const { data } = await listDeptSelectTree({ hideEmptyEmployeeOther: true });
+    const [{ data }, sourceTree, other] = await Promise.all([
+      listDeptSelectTree({ hideEmptyEmployeeOther: true }),
+      getFawvwOrgTree(),
+      pageEmployeeDirectory({ pageNum: 1, pageSize: 1, departmentId: EMPLOYEE_OTHER_ID, includeEmployeeOther: false })
+    ]);
     if (!pageDisposed) {
       localDepartments.value = data || [];
-      if (queryParams.departmentId && !selectedOrg.value) clearOrgSelection();
+      onlineDepartments.value = unwrap(sourceTree) || [];
+      showEmployeeOther.value = Number(unwrap(other)?.total || 0) > 0;
+      if (selectedDirectoryNode.value !== ALL_ORG_ID && !selectedOrg.value) clearOrgSelection();
     }
   } catch {
     if (!pageDisposed) orgLoadFailed.value = true;
@@ -1032,7 +1134,11 @@ const loadEmployees = () => {
   loading.value = true;
   employeeListFailed.value = false;
   const filters = localSelected.value ? { status: '', foreignFlag: null } : {};
-  const requestedFilters = { ...queryParams, ...filters, departmentId: selectedLocalDeptId.value };
+  const requestedFilters = {
+    ...queryParams, ...filters,
+    departmentId: selectedDirectoryNode.value === EMPLOYEE_OTHER_ID ? EMPLOYEE_OTHER_ID : selectedLocalDeptId.value,
+    includeEmployeeOther: selectedDirectoryNode.value === ALL_ORG_ID ? undefined : includesEmployeeOther(selectedOrg.value?.node)
+  };
   return pageEmployeeDirectory(requestedFilters, request.signal)
     .then((response) => {
       if (!isCurrent()) return;
@@ -1056,6 +1162,7 @@ const loadEmployees = () => {
 };
 
 function displayedEmployeeDepartment(employee: FawvwEmployee, mappedDepartment?: string) {
+  if (mappedDepartment === '其他' && employee.departmentName) return employee.departmentName;
   if (employee.recordSource === 'API' && !employee.departmentId && mappedDepartment === '其他') return undefined;
   return mappedDepartment || employee.departmentName;
 }
@@ -1220,7 +1327,7 @@ async function openCertificate(id: string | number) {
   }
 }
 
-const certificateMimeTypes = { cer: 'application/pkix-cert', pem: 'application/x-pem-file', p7b: 'application/x-pkcs7-certificates' };
+const certificateMimeTypes = { cer: 'application/x-pem-file', pem: 'application/x-pem-file', p7b: 'application/x-pkcs7-certificates' };
 async function downloadEmployeeCertificate(format: keyof typeof certificateMimeTypes) {
   const certificate = selectedCertificate.value;
   if (!certificate || certificateDownloading.value || !Object.hasOwn(certificateMimeTypes, format)) return;
@@ -1940,9 +2047,12 @@ useRaListRefreshOnReturn(() => {
 
 .employee-detail-descriptions.employee-ad-summary {
   margin-bottom: 16px;
+  :deep(.el-descriptions__table) {
+    table-layout: auto;
+  }
+
   :deep(.el-descriptions__label) {
-    white-space: normal;
-    overflow-wrap: anywhere;
+    width: 1%;
   }
   .ad-serial {
     max-width: 100%;

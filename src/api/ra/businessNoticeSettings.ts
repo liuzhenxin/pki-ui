@@ -44,12 +44,22 @@ export interface BusinessDeliveryLog {
   status: number;
   time?: string;
   sendTime?: string;
+  timelineTime?: string;
+  approvalStatus?: string;
   message?: string;
   gatewayTraceId?: string;
+  eventId?: string;
+  eventTime?: string;
+  role?: string;
+  skipReason?: string;
+  certificateAvailable?: boolean;
 }
 
 export const listBusinessDeliveryLogs = (module: NoticeModule, certificateId?: string | number, beforeId?: string | number) =>
   request({ url: `/ra/v1/business-notice-settings/${module}/logs`, method: 'get', params: { certificateId, beforeId } }) as any;
+
+export const retryUnknownDeparture = (module: 'intranet' | 'public', id: string | number) =>
+  request({ url: `/ra/v1/business-notice-settings/${module}/logs/${id}/retry-departure`, method: 'post' });
 
 export type BusinessReminderResult = 'SENT' | 'FAILED' | 'PENDING' | 'UNKNOWN';
 

@@ -543,7 +543,7 @@ async function handleDownload(format: string, row: RaCertSummary) {
     const response = await downloadRaCert(row.id, format as 'pem' | 'cer' | 'der' | 'p7b');
     const mimeTypes: Record<string, string> = {
       pem: 'application/x-pem-file',
-      cer: 'application/pkix-cert',
+      cer: 'application/x-pem-file',
       der: 'application/pkix-cert',
       p7b: 'application/x-pkcs7-certificates'
     };
@@ -914,91 +914,10 @@ useRaListRefreshOnReturn(refreshPage);
 </script>
 
 <style scoped lang="scss">
+@use '../components/cert-list-layout' as *;
+
 .ra-cert-page {
-  .query-panel {
-    margin-bottom: 12px;
-    padding: 14px 16px 0;
-    border: 1px solid var(--el-border-color-lighter);
-    border-radius: 6px;
-  }
-
-  .query-form {
-    display: flex;
-    flex-wrap: wrap;
-
-    :deep(.el-form-item) {
-      margin-right: 18px;
-      margin-bottom: 14px;
-    }
-
-    :deep(.el-input),
-    :deep(.el-select) {
-      width: 220px;
-    }
-
-    :deep(.validity-range) {
-      width: 250px;
-    }
-  }
-
-  .query-actions {
-    margin-left: auto;
-    margin-right: 0 !important;
-  }
-
-  .list-toolbar,
-  .list-heading {
-    display: flex;
-    align-items: center;
-  }
-
-  .list-toolbar {
-    justify-content: space-between;
-    min-height: 42px;
-  }
-
-  .list-heading {
-    gap: 8px;
-  }
-
-  .list-title {
-    font-size: 15px;
-    font-weight: 600;
-  }
-
-  .cert-table {
-    :deep(.el-table__header th) {
-      color: var(--el-text-color-regular);
-      font-weight: 600;
-      background: var(--el-fill-color-light);
-    }
-  }
-
-  @media (max-width: 900px) {
-    .query-form {
-      display: block;
-
-      :deep(.el-form-item) {
-        display: flex;
-        margin-right: 0;
-      }
-
-      :deep(.el-form-item__content),
-      :deep(.el-input),
-      :deep(.el-select),
-      :deep(.validity-range) {
-        width: 100%;
-      }
-    }
-
-    .query-actions {
-      margin-left: 0;
-
-      :deep(.el-form-item__content) {
-        justify-content: flex-end;
-      }
-    }
-  }
+  @include cert-list-layout;
 }
 
 .pkcs12-form {

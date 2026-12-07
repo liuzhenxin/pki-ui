@@ -11,6 +11,7 @@ export interface RaUserCertScopeProfile {
 
 export interface RaUserCertScopeDualPair {
   pairName?: string;
+  pairDisplayName?: string | null;
   signProfileId: string | number;
   signProfileName: string;
   encryptProfileId: string | number;
@@ -72,4 +73,13 @@ export function getOrganizationCertScopes(deptId: string | number): Promise<Resu
 
 export function saveOrganizationCertScopes(deptId: string | number, roots: RaUserCertScopeSaveRoot[]): Promise<Result<void>> {
   return request({ url: `/ra/v1/user-cert-scopes/organization/${deptId}`, method: 'put', data: { roots } }) as any;
+}
+
+export function resolveMyDefaultTemplate(rootId: string, templateKey: string): Promise<Result<string | null>> {
+  return request({
+    url: '/ra/v1/user-cert-scopes/my-default-template',
+    method: 'get',
+    params: { rootId, templateKey },
+    headers: { hideErrorNotify: true }
+  });
 }

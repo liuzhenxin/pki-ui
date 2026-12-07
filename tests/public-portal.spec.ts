@@ -11,7 +11,7 @@ const root = new URL('../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
 const transpile = (source: string) => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
 
-test('expiry displays real day counts and queue states never claim final delivery', () => {
+test('expiry displays real day counts and notice status distinguishes success from unknown', () => {
   const now = Date.parse('2030-01-01T00:00:00Z');
   expect(certificateExpiryText('2030-01-03T00:00:00Z', now)).toBe('剩余 2 天');
   expect(certificateExpiryText('2029-12-29T00:00:00Z', now)).toBe('已过期 3 天');
@@ -19,8 +19,51 @@ test('expiry displays real day counts and queue states never claim final deliver
   expect(certificateExpiryText('2030-01-01 09:30:00', Date.parse('2030-01-01T09:00:00'))).toBe('今天到期');
   expect(certificateExpiryText('2030-01-01 08:30:00', Date.parse('2030-01-01T09:00:00'))).toBe('今天已过期');
   expect(publicNoticeStatus(0)).toBe('待发送');
-  expect(publicNoticeStatus(1)).toBe('接口已受理');
+  expect(publicNoticeStatus(1)).toBe('成功');
   expect(publicNoticeStatus(4)).toBe('结果未知');
+});
+
+test('reopening an intranet record preserves applicant origin when its serial changes', async () => {
+  const script = parse(read('src/views/ra/intranet-cert/index.vue')).descriptor.scriptSetup!.content;
+  const lookup = script.slice(script.indexOf('async function openEdit'), script.indexOf('async function openCertificateSerial'));
+  const picker = script.slice(script.indexOf('function selectEmployee'), script.indexOf('async function handleExport'));
+  const defaults = script.slice(script.indexOf('const blankApplicant'), script.indexOf('const form = reactive'));
+  const create = new Function('matchIntranetCertSerial', 'getIntranetCert', transpile(defaults + lookup + picker + `
+    const form = { serialNumber: '' };
+    const manualCertificate = { value: true }, formOpen = { value: true }, employeeOpen = { value: false };
+    const matchedCertificate = { value: undefined }, certificateLookupLoading = { value: false };
+    const auth = { hasPermi: () => true }, unwrap = value => value, employeeIsActive = () => true;
+    let serialLookupRequest = 0, checkedSerial, originalSerial, applicantPicked = false, applicantPrefilled = false;
+    const resetForm = () => {
+      Object.keys(form).forEach(key => delete form[key]);
+      serialLookupRequest++; checkedSerial = originalSerial = undefined;
+      applicantPicked = applicantPrefilled = false;
+    };
+    return { form, lookupManualSerial, selectEmployee, openEdit };
+  `));
+  const saved: Record<string, unknown> = {};
+  const { form, lookupManualSerial, selectEmployee, openEdit } = create(async (serial: string) => serial === 'MATCHED'
+    ? { cert: { notBefore: '2026-12-03T09:00:00' }, applicant: { applicantEmployeeId: '1', applicantName: 'Auto' } }
+    : {}, async () => ({ ...saved }));
+  form.serialNumber = 'MATCHED';
+  await lookupManualSerial();
+  expect(form.applicantEmployeeId).toBe('1');
+  expect(form.applicantAutoPrefilled).toBe(true);
+  Object.assign(saved, form);
+  await openEdit({ id: '1' });
+  expect(form.applicantEmployeeId).toBe('1');
+  form.serialNumber = 'UNKNOWN';
+  await lookupManualSerial();
+  expect(form.applicantEmployeeId).toBeUndefined();
+  expect(form.applicantName).toBe('');
+  selectEmployee({ id: '2', cnName: 'Manual' });
+  expect(form.applicantAutoPrefilled).toBe(false);
+  Object.assign(saved, form);
+  await openEdit({ id: '1' });
+  form.serialNumber = 'MATCHED';
+  await lookupManualSerial();
+  expect(form.applicantEmployeeId).toBe('2');
+  expect(form.applicantName).toBe('Manual');
 });
 
 test('employee sessions use the administrator idle timeout', () => {
@@ -67,6 +110,39 @@ test('expired responses identify their original session and cannot log out a new
   expect(resets).toBe(0);
   expire({ detail: { token: 'new-token' } });
   expect(resets).toBe(1);
+});
+
+test('portal upload sends true multipart even when the shared Axios default is JSON', async ({ page }) => {
+  await page.route('http://portal.test/**', async (route) => {
+    if (!route.request().url().includes('ra-public-cert-api')) {
+      await route.fulfill({ contentType: 'text/html', body: '<div id="app"></div>' });
+      return;
+    }
+    expect(route.request().headers()['content-type']).toMatch(/^multipart\/form-data; boundary=/);
+    expect(route.request().headers()['x-faw-vw-portal-token']).toBe('portal-session');
+    expect(route.request().postData()).toContain('filename="evidence.zip"');
+    if (route.request().url().endsWith('/portal')) {
+      expect(route.request().postData()).toContain('Content-Type: application/json');
+      expect(route.request().postData()).toContain('example.test');
+    }
+    await route.fulfill({ json: { code: 'OK', data: { id: 1 } } });
+  });
+  await page.goto('http://portal.test');
+  await page.addScriptTag({ path: fileURLToPath(new URL('node_modules/axios/dist/axios.min.js', root)) });
+  const api = transpile(read('src/api/ra/publicCertPortal.ts').replace('import.meta.env.VITE_APP_CLIENT_ID', '"fixture"'));
+  const form = transpile(read('src/utils/publicCertForm.ts'));
+  await page.addScriptTag({ content: `
+    window.axios.defaults.headers['Content-Type'] = 'application/json;charset=utf-8';
+    window.portalForm = (function(){const exports={};${form};return exports;})();
+    window.portalApi = (function(){const exports={};
+      const require=name=>name==='axios'?{default:window.axios}:window.portalForm;
+      ${api};return exports;})();
+  ` });
+  await page.evaluate(async () => {
+    const file = new File(['zip'], 'evidence.zip', { type: 'application/zip' });
+    await (window as any).portalApi.saveAndSubmitPublicCertPortal('portal-session', { domainName: 'example.test' }, [file]);
+    await (window as any).portalApi.uploadPublicCertPortalAttachment('portal-session', 1, file);
+  });
 });
 
 test('employee save failures remain visible and keep the form open for retry', async () => {
@@ -186,11 +262,22 @@ function component(path: string, scoped = false) {
   const template = compileTemplate({ source: descriptor.template!.content, filename: path, id: 'portal-proof', scoped, compilerOptions: { bindingMetadata: script.bindings } });
   expect(template.errors).toEqual([]);
   return `(function(){const module={exports:{}};const exports=module.exports;
-    const {ref,reactive,computed,onMounted,onUnmounted,watch}=Vue;
+    const {ref,reactive,computed,onMounted,onUnmounted,watch,nextTick,getCurrentInstance}=Vue;
     const useRoute=()=>({query:{}}),useRouter=()=>({replace:async()=>{}});
     const require=name=>name==='vue'?Vue:name==='element-plus'?ElementPlus:name==='@element-plus/icons-vue'?ElementPlusIconsVue:
       name==='@vueuse/core'?{useMediaQuery:query=>Vue.ref(matchMedia(query).matches)}:
+      name==='vue-router'?{useRoute,useRouter}:
       name==='@/hooks/useRaListRefreshOnReturn'?{useRaListRefreshOnReturn(){}}:
+      name==='@/store/modules/user'?{useUserStore:()=>({userId:'reviewer'})}:
+      name==='@/store/modules/settings'?{useSettingsStore:()=>({sideTheme:'theme-light'})}:
+      name==='@/store/modules/app'?{useAppStore:()=>{throw new Error('portal must use its own size')}}:
+      name==='@/store/modules/permission'?{usePermissionStore:()=>{throw new Error('portal must not load management routes')}}:
+      name==='@/config/ucsp'?{isUcspProduct:false}:
+      name==='@/api/system/tenant'?{getTenant:()=>{throw new Error('portal must not query management tenant')}}:
+      name==='@/utils/validate'?{isHttp:()=>false}:
+      name==='@/utils/ruoyi'?{getNormalPath:(path)=>path}:
+      name.endsWith('variables.module.scss')?{__esModule:true,default:{menuLightBackground:'#fff',logoLightTitleColor:'#303133'}}:
+      name==='@/assets/images/profile.jpg'?{__esModule:true,default:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}:
       name==='@/utils/publicCertForm'?window.portalUtils:name==='@/api/ra/publicCertPortal'?window.portalApi:
       name==='@/utils/businessCertificateNotice'?{businessCertificateNoticeBlocked:()=>false,businessCertificateExpired:()=>false,
         businessCertificateValidity:()=>({text:'有效',type:'success'})}:
@@ -201,9 +288,15 @@ function component(path: string, scoped = false) {
       name==='@/plugins/auth'?{__esModule:true,default:{hasPermi:()=>true}}:
       name==='file-saver'?{__esModule:true,default:{saveAs(){}}}:
       name.endsWith('/CertRowAction.vue')?{__esModule:true,default:window.CertRowAction}:
+      name==='@/utils/propTypes'?{propTypes:Object.fromEntries([['bool',Boolean],['number',Number],['string',String]].map(([key,type])=>[key,{type,def: value=>({type,default:value})}]))}:
+      name==='@/utils/scroll-to'?{scrollTo(){}}:
+      name.endsWith('/Hamburger/index.vue')?{__esModule:true,default:window.Hamburger}:
       name.endsWith('/ManagementFrame.vue')?{__esModule:true,default:window.ManagementFrame}:
+      name.endsWith('/Sidebar/Logo.vue')?{__esModule:true,default:window.SidebarLogo}:
+      name.endsWith('/TopBar/search.vue')?{__esModule:true,default:window.SearchMenu}:
+      name.endsWith('/SizeSelect/index.vue')?{__esModule:true,default:window.SizeSelect}:
       {__esModule:true,default:name.includes('EmployeeSelect')?window.EmployeeChoice:window.UsageChoice};
-    ${transpile(script.content + '\n' + template.code)}
+    ${transpile(script.content.replace(/import\.meta\.env\.VITE_APP_[A-Z_]+/g, '""') + '\n' + template.code)}
     module.exports.default.render=module.exports.render;
     ${scoped ? "module.exports.default.__scopeId='data-v-portal-proof';" : ''}
     return module.exports.default;})()`;
@@ -255,7 +348,8 @@ test('certificate row actions show tooltips without triggering disabled actions 
 for (const width of [1440, 390]) {
   test(`public ledger audit and notice configuration at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 950 });
-    await page.setContent('<div id="app"></div>');
+    await page.route('http://ledger.test/**', (route) => route.fulfill({ contentType: 'text/html', body: '<div id="app"></div>' }));
+    await page.goto('http://ledger.test');
     const modules = new URL('node_modules/', root);
     await page.addStyleTag({ path: fileURLToPath(new URL('element-plus/dist/index.css', modules)) });
     for (const file of ['vue/dist/vue.global.prod.js', 'element-plus/dist/index.full.min.js', '@element-plus/icons-vue/dist/index.iife.min.js'])
@@ -276,6 +370,7 @@ for (const width of [1440, 390]) {
       window.revokedIds=[];
       window.selectedGrantIds=[];
       window.adminApi=new Proxy({
+        auditPublicCerts:async(ids,approve,comment)=>{window.lastAudit={ids,approve,comment};return {data:ids.length};},
         pagePublicCerts:async query=>{
           window.adminQuery=query;
           const records=certs.filter(cert=>query.approvalStatus==='HANDLED' ? ['APPROVED','REJECTED'].includes(cert.approvalStatus) : cert.approvalStatus===query.approvalStatus);
@@ -328,6 +423,13 @@ for (const width of [1440, 390]) {
       }, width <= 560)).toBe(true);
     };
     await expectOwnerLabelAligned();
+    const operations = page.getByRole('button', { name: '操作', exact: true });
+    const exportButton = page.getByRole('button', { name: '导出', exact: true });
+    await expect(operations.locator('svg')).toHaveCount(1);
+    await expect(exportButton).toBeVisible();
+    const operationsBounds = (await operations.boundingBox())!;
+    const exportBounds = (await exportButton.boundingBox())!;
+    expect(operationsBounds.x + operationsBounds.width).toBeLessThan(exportBounds.x);
     const notices = page.getByRole('button', { name: '通知记录' });
     await expect(notices).toBeVisible();
     await expect(notices).toHaveText('');
@@ -351,6 +453,23 @@ for (const width of [1440, 390]) {
     await expect(page.getByText(/approved\.invalid|draft\.invalid|rejected\.invalid/)).toHaveCount(0);
     for (const name of ['证书类型', '录入授权', '通知设置', '通知记录']) {
       await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+    }
+    if (width === 1440) {
+      await page.getByRole('row', { name: /pending\.invalid/ }).locator('.el-checkbox').click();
+      await page.getByRole('button', { name: '驳回选中' }).click();
+      const review = page.getByRole('dialog', { name: '批量审核' });
+      const opinion = review.getByPlaceholder('审核意见（选填）');
+      await opinion.fill('附件请使用 ZIP');
+      await review.getByRole('button', { name: '保存为常用意见' }).click();
+      await review.getByRole('button', { name: '取消', exact: true }).click();
+      await page.getByRole('button', { name: '驳回选中' }).click();
+      await review.getByRole('button', { name: '附件请使用 ZIP' }).click();
+      await expect(opinion).toHaveValue('附件请使用 ZIP');
+      await review.locator('.el-tag__close').click();
+      await expect(review.getByRole('button', { name: '附件请使用 ZIP' })).toHaveCount(0);
+      await opinion.clear();
+      await review.getByRole('button', { name: '确认', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => (window as any).lastAudit)).toEqual({ ids: [2], approve: false, comment: '' });
     }
     await page.getByRole('tab', { name: '已办记录' }).click();
     await expect.poll(() => page.evaluate(() => (window as any).adminQuery?.approvalStatus)).toBe('HANDLED');
@@ -419,10 +538,33 @@ for (const width of [1280, 834, 390]) {
       for (const file of ['vue/dist/vue.global.prod.js', 'element-plus/dist/index.full.min.js', '@element-plus/icons-vue/dist/index.iife.min.js'])
         await page.addScriptTag({ path: fileURLToPath(new URL(file, modules)) });
       const { descriptor } = parse(read('src/views/ra/public-cert/self.vue'));
-      const style = compileStyle({ source: descriptor.styles[0].content, filename: 'self.vue', id: 'portal-proof', scoped: true, preprocessLang: 'scss' });
+      const style = compileStyle({ source: descriptor.styles[0].content, filename: fileURLToPath(new URL('src/views/ra/public-cert/self.vue', root)), id: 'portal-proof', scoped: true, preprocessLang: 'scss' });
       expect(style.errors).toEqual([]);
-      const layoutStyle = sass.compile(fileURLToPath(new URL('src/assets/styles/sidebar.scss', root))).css;
-      await page.addStyleTag({ content: 'body{margin:0;font-family:Arial,"Microsoft YaHei",sans-serif;box-sizing:border-box}*{box-sizing:border-box}' + layoutStyle + style.code });
+      const layoutStylesheet = 'src/assets/styles/index.scss';
+      const layoutStyle = sass.compileString(
+        read(layoutStylesheet).replace(/^@use '(animate\.css|element-plus\/dist\/index\.css)';$/gm, ''),
+        { url: new URL(layoutStylesheet, root) }
+      ).css;
+      const logoFile = 'src/layout/components/Sidebar/Logo.vue';
+      const logoStyle = compileStyle({ source: parse(read(logoFile)).descriptor.styles[0].content,
+        filename: logoFile, id: 'portal-proof', scoped: true, preprocessLang: 'scss' });
+      expect(logoStyle.errors).toEqual([]);
+      const searchFile = 'src/layout/components/TopBar/search.vue';
+      const searchStyle = compileStyle({ source: parse(read(searchFile)).descriptor.styles[0].content,
+        filename: searchFile, id: 'portal-proof', scoped: true, preprocessLang: 'scss' });
+      expect(searchStyle.errors).toEqual([]);
+      const rowActionStyle = compileStyle({ source: parse(read(rowActionPath)).descriptor.styles[0].content,
+        filename: rowActionPath, id: 'portal-proof', scoped: true });
+      expect(rowActionStyle.errors).toEqual([]);
+      const hamburgerPath = 'src/components/Hamburger/index.vue';
+      const hamburgerStyle = compileStyle({
+        source: parse(read(hamburgerPath)).descriptor.styles[0].content,
+        filename: hamburgerPath,
+        id: 'portal-proof',
+        scoped: true
+      });
+      expect(hamburgerStyle.errors).toEqual([]);
+      await page.addStyleTag({ content: 'body{margin:0;font-family:Arial,"Microsoft YaHei",sans-serif;box-sizing:border-box}*{box-sizing:border-box}' + layoutStyle + style.code + logoStyle.code + searchStyle.code + rowActionStyle.code + hamburgerStyle.code });
       const utils = transpile(read('src/utils/publicCertForm.ts'));
       await page.addScriptTag({ content: `window.portalUtils=(function(){const module={exports:{}};const exports=module.exports;${utils};return module.exports;})();
         const baseCert={certTypeName:'Domain',notAfter:'2030-01-01 00:00:00',certStatus:'NORMAL'};
@@ -458,11 +600,43 @@ for (const width of [1280, 834, 390]) {
         window.EmployeeChoice=${component('src/views/ra/public-cert/EmployeeSelect.vue')};
         window.UsageChoice=${component('src/views/ra/public-cert/UsageTable.vue')};
         window.ManagementFrame=${component('src/layout/components/ManagementFrame.vue')};
+        window.Hamburger=${component('src/components/Hamburger/index.vue', true)};
+        window.CertRowAction=${component(rowActionPath, true)};
+        window.SidebarLogo=${component('src/layout/components/Sidebar/Logo.vue', true)};
+        window.SearchMenu=${component('src/layout/components/TopBar/search.vue', true)};
+        window.SizeSelect=${component('src/components/SizeSelect/index.vue')};
         const app=Vue.createApp(${component('src/views/ra/public-cert/self.vue', true)});
         for(const [name,icon] of Object.entries(ElementPlusIconsVue))app.component(name,icon);
-        app.component('Pagination',{template:'<div />'});app.use(ElementPlus);app.mount('#app');` });
+        app.component('SvgIcon',{template:'<svg aria-hidden="true" width="18" height="18" />'});
+        app.component('Pagination',${component('src/components/Pagination/index.vue')});app.use(ElementPlus);app.mount('#app');` });
       await expect(page.getByRole('heading', { name: '证书统一管理', exact: true })).toBeVisible();
       if (authenticated) {
+        await expect(page.locator('.portal-tab').first()).toHaveCSS('border-radius', '4px');
+        if (width === 1280) {
+          await expect(page.locator('.portal-sidebar .sidebar-logo')).toHaveText('RA');
+          const title = page.locator('.portal-sidebar .sidebar-title');
+          await expect(title).toHaveCSS('font-size', '20px');
+          await expect(page.locator('.portal-menu .is-active')).toHaveCSS('background-color', 'rgb(64, 158, 255)');
+          await expect(page.locator('.portal-menu .is-active')).toHaveCSS('color', 'rgb(255, 255, 255)');
+          await expect(title).toHaveCSS('white-space', 'nowrap');
+          await expect.poll(() => title.evaluate((element) => {
+            const titleBounds = element.getBoundingClientRect();
+            const logoBounds = element.closest('.sidebar-logo-link')!.getBoundingClientRect();
+            return titleBounds.left >= logoBounds.left && titleBounds.right <= logoBounds.right;
+          })).toBe(true);
+          await page.getByRole('button', { name: '布局大小' }).click();
+          await page.getByRole('menuitem', { name: '稍小' }).click();
+          await page.getByRole('button', { name: '搜索自助菜单' }).click();
+          const searchMenu = page.getByRole('dialog', { name: '搜索' });
+          await searchMenu.getByRole('button', { name: '关闭', exact: true }).click();
+          await expect(searchMenu).toBeHidden();
+          await expect(page.getByRole('region', { name: '录入信息' })).toBeVisible();
+          await page.getByRole('button', { name: '搜索自助菜单' }).click();
+          await searchMenu.getByPlaceholder('搜索', { exact: true }).fill('录入');
+          await expect(page.getByRole('option', { name: '录入信息' })).toBeVisible();
+          await expect(page.getByRole('option', { name: '证书台账' })).toHaveCount(0);
+          await page.getByRole('option', { name: '录入信息' }).click();
+        }
         const selectSection = async (name: string) => {
           if (width <= 960) await page.getByRole('button', { name: '切换菜单' }).click();
           await page.getByRole('menuitem', { name }).click();
@@ -471,11 +645,25 @@ for (const width of [1280, 834, 390]) {
         await expect(reviewTags.filter({ hasText: '草稿' })).toBeVisible();
         await expect(reviewTags.filter({ hasText: '已通过' })).toHaveClass(/el-tag--success/);
         await expect(reviewTags.filter({ hasText: /已驳回|待审核/ })).toHaveCount(0);
-        await expect(page.locator('.portal-count')).toHaveText('共 2 条');
+        await expect(page.locator('.portal-count')).toHaveText('2');
         const ledger = page.getByRole('region', { name: '录入信息' });
         await expect(ledger.getByRole('heading', { name: '录入记录' })).toBeVisible();
-        await expect(ledger).toHaveCSS('border-radius', '10px');
-        const search = ledger.getByRole('button', { name: '搜索' });
+        await expect(ledger.locator('.query-panel')).toHaveCSS('border-radius', '6px');
+        await expect(ledger.locator('.list-toolbar').getByRole('button', { name: '新增录入' })).toBeVisible();
+        await expect(ledger.locator('.el-table')).toHaveClass(/el-table--border/);
+        await expect(ledger.locator('.el-pagination')).toBeVisible();
+        await expect(ledger.locator('.pagination-container')).toHaveCount(1);
+        await expect(page.locator('.portal-content')).toHaveCSS('padding-left', '20px');
+        await expect(page.locator('.portal-menu-toggle svg')).toHaveCSS('width', '20px');
+        if (width === 1280) {
+          await expect(ledger.locator('.pagination-container')).toHaveCSS('justify-content', /^(?:flex-|flow-)?end$/);
+          await ledger.locator('.el-pagination__sizes').getByText('10/page', { exact: true }).click();
+          await page.getByRole('option', { name: '20/page' }).click();
+          await expect.poll(() => page.evaluate(() => (window as any).lastPortalQuery?.pageSize)).toBe(20);
+        }
+        const search = ledger.getByRole('button', { name: '查询' });
+        await expect(search).toHaveClass(/el-button--primary/);
+        await expect(search).not.toHaveClass(/is-plain/);
         await expect(search).toBeInViewport();
         await ledger.getByPlaceholder('请输入域名').fill('approved.invalid');
         await search.click();
@@ -485,14 +673,20 @@ for (const width of [1280, 834, 390]) {
         await expect(ledger.getByRole('columnheader', { name: '域名', exact: true })).toBeVisible();
         await expect(ledger.getByRole('columnheader', { name: '审核结果', exact: true })).toBeVisible();
         await expect(ledger.getByRole('columnheader', { name: '证书类型' })).toBeVisible();
-        await expect(ledger.getByRole('row').filter({ hasText: 'approved.invalid' }).locator('.portal-row-actions button')).toHaveCount(2);
-        await expect(page.getByRole('button', { name: '账户菜单' })).toContainText('employee1');
+        await expect(ledger.getByRole('row').filter({ hasText: 'approved.invalid' }).locator('.cert-row-action button')).toHaveCount(2);
+        await expect(ledger.getByRole('columnheader', { name: '证书维护人' })).toBeVisible();
+        await expect(ledger.getByRole('columnheader').filter({ hasText: /证书维护人|科室|证书状态|到期时间/ }))
+          .toHaveText(['证书维护人', '科室', '证书状态', '到期时间']);
+        await page.getByRole('button', { name: '账户菜单' }).click();
+        await expect(page.locator('.portal-account-label')).toBeVisible();
+        await expect(page.getByText('个人中心', { exact: true })).toHaveCount(0);
+        await page.keyboard.press('Escape');
         await page.screenshot({ path: info.outputPath('records-workspace.png'), fullPage: true, animations: 'disabled' });
         await selectSection('待办详情');
         await expect(reviewTags.filter({ hasText: '已驳回' })).toHaveClass(/el-tag--danger/);
         await expect(reviewTags.filter({ hasText: '审核中' })).toHaveClass(/el-tag--warning/);
         await expect(reviewTags.filter({ hasText: /草稿|已通过/ })).toHaveCount(0);
-        await expect(page.locator('.portal-count')).toHaveText('共 2 条');
+        await expect(page.locator('.portal-count')).toHaveText('2');
         await expect(page.getByText('不应展示的旧驳回原因')).toHaveCount(0);
         await expect(page.getByRole('button', { name: '查看驳回原因' })).toHaveCount(0);
         await page.getByRole('row').filter({ hasText: 'rejected.invalid' }).getByRole('button', { name: '详情' }).click();
@@ -504,7 +698,7 @@ for (const width of [1280, 834, 390]) {
         await expect(detailDrawer.getByRole('alert')).toContainText('域名需要和附件中的证书一致');
         for (const [label, value] of [
           ['证书类型', 'Domain'], ['证书序列号', 'FAW-123'], ['颁发机构', 'Test CA'], ['供应商', 'Test Vendor'],
-          ['有效期止', '2030-01-01 00:00:00'], ['证书维护人', 'Test Maintainer'], ['维护人邮箱', 'maintainer@example.invalid'],
+          ['有效期', '2030-01-01 00:00:00'], ['证书维护人', 'Test Maintainer'], ['维护人邮箱', 'maintainer@example.invalid'],
           ['科室', 'Test Department'], ['维护人账号', 'employee1']
         ]) {
           await expect(detailDrawer.getByRole('row').filter({ hasText: label })).toContainText(value);
@@ -520,7 +714,7 @@ for (const width of [1280, 834, 390]) {
         const editDrawer = page.getByRole('dialog', { name: '修改证书录入' });
         await expect(editDrawer.locator('.portal-recorder')).toHaveCount(0);
         await expect(editDrawer.getByRole('alert')).toContainText('请补充证书压缩包');
-        await expect(editDrawer.getByRole('button', { name: '提交', exact: true })).toBeVisible();
+        await expect(editDrawer.getByRole('button', { name: '提交', exact: true })).toHaveClass(/el-button--primary/);
         await editDrawer.getByRole('button', { name: '取消' }).click();
         await expect(editDrawer).toBeHidden();
         await selectSection('录入信息');
@@ -543,8 +737,8 @@ for (const width of [1280, 834, 390]) {
         await expect(page.getByRole('menuitem', { name: '登录设置' })).toHaveCount(0);
         await page.getByRole('menuitem', { name: '布局设置' }).click();
         const layout = page.getByRole('dialog', { name: '布局设置' });
-        await expect(layout.getByRole('switch', { name: '显示侧栏' })).toBeAttached();
-        if (width <= 960) await expect(layout.getByRole('switch', { name: '显示侧栏' })).toBeDisabled();
+        await expect(layout.getByRole('switch', { name: '显示侧栏', exact: true })).toBeAttached();
+        if (width <= 960) await expect(layout.getByRole('switch', { name: '显示侧栏', exact: true })).toBeDisabled();
         await page.keyboard.press('Escape');
         await expect(layout).toBeHidden();
         await selectSection('待办详情');
@@ -554,6 +748,8 @@ for (const width of [1280, 834, 390]) {
         await expect(page.getByRole('button', { name: '新增录入' })).toHaveCount(0);
         await expect(page.getByRole('columnheader', { name: '使用系统', exact: true })).toHaveCount(0);
         await expect(page.getByText('有效', { exact: true }).first()).toBeVisible();
+        await page.getByRole('button', { name: '关闭待办详情' }).click();
+        await expect(page.getByRole('region', { name: '录入信息' })).toBeVisible();
       } else {
         await expect(page.locator('.portal-login-brand-logo')).toHaveText('RA');
         await expect(page.locator('.portal-login-copy')).toContainText('证书统一管理');
@@ -573,7 +769,7 @@ for (const width of [1280, 834, 390]) {
       await page.screenshot({ path: info.outputPath('portal.png'), fullPage: true, animations: 'disabled' });
       if (authenticated) {
         await page.clock.fastForward(10 * 60_000);
-        await expect(page.getByRole('heading', { name: '待办详情' })).toBeVisible();
+        await expect(page.getByRole('region', { name: '录入信息' })).toBeVisible();
         await page.clock.fastForward(20 * 60_000 + 1000);
         await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
         expect(await page.evaluate(() => sessionStorage.getItem('fawvw-public-cert-portal-token'))).toBeNull();

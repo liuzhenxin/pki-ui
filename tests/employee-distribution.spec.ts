@@ -389,7 +389,7 @@ test('submitting a distribution opens the unfiltered list and details open on de
   h.stop();
 });
 
-test('sending records combine batch number and batch type and reset both filters', async () => {
+test('sending records refresh applies the current filters, including cleared fields', async () => {
   const filters: unknown[] = [];
   const { page, route, stop } = harness({
     pageEmployeeDistributionBatches: async (query: unknown) => {
@@ -406,6 +406,11 @@ test('sending records combine batch number and batch type and reset both filters
   page.distributionBatchType.value = 'UPLOAD';
   await page.searchDistributionRecords();
   expect(filters.at(-1)).toMatchObject({ batchNo: submittedBatchNo, batchType: 'UPLOAD' });
+  page.distributionBatchFilter.value = '';
+  page.distributionBatchType.value = '';
+  await page.searchDistributionRecords();
+  expect(filters.at(-1)).toMatchObject({ batchNo: undefined, batchType: undefined, pageNum: 1 });
+  expect(route.query.batchType).toBeUndefined();
   await page.resetDistributionQuery();
   expect(filters.at(-1)).toMatchObject({ batchNo: undefined, batchType: undefined });
   stop();
@@ -548,6 +553,7 @@ test('production task preserves distribution only for roles authorized to send w
 
 test('AD batch queues only eligible certificates after confirmation and displays its actual result', async () => {
   const requests: number[][] = [];
+  const queries: Record<string, unknown>[] = [];
   const confirmations: string[] = [];
   const h = harness({
     distributeEmployeeCert: () => { throw new Error('AD upload must not send a distribution'); },
@@ -555,9 +561,12 @@ test('AD batch queues only eligible certificates after confirmation and displays
       requests.push(ids);
       return { data: submittedBatchNo };
     },
-    pageEmployeeDistributionBatches: async () => ({ data: {
-      total: 1, records: [{ batchNo: submittedBatchNo, taskType: 'UPLOAD', totalCount: 1, successCount: 0, failedCount: 0, runningCount: 1 }]
-    } }),
+    pageEmployeeDistributionBatches: async (query: Record<string, unknown>) => {
+      queries.push(query);
+      return { data: {
+        total: 1, records: [{ batchNo: submittedBatchNo, taskType: 'UPLOAD', totalCount: 1, successCount: 0, failedCount: 0, runningCount: 1 }]
+      } };
+    },
     getEmployeeAdBatch: async () => ({ data: [{ certId: 10, sendStatus: 3, createTime: '2026-11-26T12:00:00' }] })
   }, undefined, {}, async message => { confirmations.push(message); });
   h.page.selectedRows.value = [{ id: 1, adUploadEligible: true }, { id: 2, adUploadEligible: false }];
@@ -565,11 +574,54 @@ test('AD batch queues only eligible certificates after confirmation and displays
   await h.page.uploadSelectedToAd();
   expect(requests).toEqual([]);
   h.page.selectedRows.value = [{ id: 1, adUploadEligible: true }];
+  h.page.distributionBatchType.value = 'UPLOAD';
+  h.page.distributionBatchFilter.value = submittedBatchNo;
   await h.page.uploadSelectedToAd();
   expect(confirmations).toEqual(['确认将所选 1 张证书上传至 AD？']);
   expect(requests).toEqual([[1]]);
+  expect(queries.at(-1)).toMatchObject({ taskNo: undefined, batchNo: undefined, batchType: undefined });
+  expect(h.page.distributionDetailsOpen.value).toBe(false);
   expect(h.page.activeDistributionBatch.value.taskType).toBe('UPLOAD');
   expect(h.page.batchResult(h.page.activeDistributionBatch.value).label).toBe('运行中');
+  h.stop();
+});
+
+test('AD retry only queues failed records in the current batch and refreshes progress', async () => {
+  const requests: unknown[] = [];
+  let sendStatus = 2;
+  const records = () => [
+    { id: '9007199254740993', certId: 10, sendStatus, recipientEmail: 'owner@example.test' },
+    { id: '2', certId: 10, sendStatus: 1, recipientEmail: 'other@example.test' }
+  ];
+  const h = harness({
+    getEmployeeAdUploadEnabled: async () => ({ data: true }),
+    pageEmployeeDistributionBatches: async () => ({ data: { total: 1, records: [{
+      batchNo: submittedBatchNo, taskType: 'UPLOAD', totalCount: 2,
+      failedCount: sendStatus === 2 ? 1 : 0, successCount: sendStatus === 1 ? 2 : 1
+    }] } }),
+    getEmployeeAdBatch: async () => ({ data: records() }),
+    retryEmployeeAdBatch: async (batchNo: string, ids: string[]) => {
+      requests.push({ batchNo, ids });
+      sendStatus = 0;
+      return { data: true };
+    }
+  });
+  h.mount();
+  h.page.adUploadEnabled.value = true;
+  h.page.managementTab.value = 'distribution';
+  await h.page.selectDistributionBatch(submittedBatchNo);
+  expect(h.page.distributionRecords.value[0].recipientEmail).toBe('owner@example.test');
+  h.page.updateAdRetrySelection(h.page.distributionRecords.value);
+  await h.page.retryAdUploads();
+  expect(requests).toEqual([{ batchNo: submittedBatchNo, ids: ['9007199254740993'] }]);
+  expect(h.page.distributionRecords.value[0].sendStatus).toBe(0);
+  expect(h.page.distributionBatches.value[0].failedCount).toBe(0);
+  sendStatus = 1;
+  await h.poll();
+  expect(h.page.distributionRecords.value[0].sendStatus).toBe(1);
+  expect(h.page.activeDistributionBatch.value.successCount).toBe(2);
+  await h.page.retryAdUploads();
+  expect(requests).toHaveLength(1);
   h.stop();
 });
 
@@ -943,7 +995,11 @@ test('employee renewal displays automatic choices and keeps per-employee overrid
         employeeIds: [first.id, second.id], identityKeys: [first.identityKey, second.identityKey] });
       return { data: [first.id] };
     },
-    listEmployeeProductionCandidates: async () => ({ data: [{ id: '99' }] }),
+    listEmployeeProductionCandidates: async () => ({ data: [
+      { id: '98', notAfter: new Date(Date.now() + 500 * 86400000).toISOString() },
+      { id: '99', notAfter: new Date(Date.now() + 30 * 86400000).toISOString() },
+      { id: '100', notAfter: new Date(Date.now() + 15 * 86400000).toISOString() }
+    ] }),
     createEmployeeCertTask: async (data: unknown) => {
       submitted.push(data);
       return { data: { task: { taskNo: 'TEST' }, certs: [] } };
@@ -957,6 +1013,11 @@ test('employee renewal displays automatic choices and keeps per-employee overrid
   await expect.poll(() => page.productionChoiceLabel(first)).toBe('续签');
   expect(page.productionChoiceLabel(second)).toBe('新签');
   await page.openKeys(first);
+  expect(page.automaticCandidateId.value).toBe('99');
+  page.keyChoice.value = '100';
+  expect(page.automaticCandidateId.value).toBeUndefined();
+  page.keyChoice.value = 'AUTO';
+  expect(page.automaticCandidateId.value).toBe('99');
   page.keyChoice.value = '99';
   page.saveKeyChoice();
   expect(page.productionChoiceLabel(first)).toBe('已指定');
@@ -1421,7 +1482,7 @@ test('distribution includes uploaded attachments unless removed', async ({ page 
       const api={
         getEmployeeDistributionOptions:async()=>({data:{messageType:type,maxAttachmentBytes:100,defaultSchemeId:'general',
           schemes:[{id:'general',name:'通用模板',messageType:type==='BOUND'?'MIXED':type,confirmation:'test-confirmation',
-            groups:type==='BOUND'?[{name:'邮件证书模板',count:1,attachmentNames:['guide.pdf'],retryOnly:false}]:undefined}],
+            groups:type==='BOUND'?[{name:'邮件证书模板',count:1,attachmentNames:['guide.pdf','manual.pdf'],retryOnly:false}]:undefined}],
           recipients:[{name:'测试员工',domainAccount:'test.user'}]}}),
         submitEmployeeDistribution:async(selection,type,files)=>{
           window.sent={selection,type,names:files.map(file=>file.name)};
@@ -1474,6 +1535,8 @@ test('distribution includes uploaded attachments unless removed', async ({ page 
   await expect(dialog.getByText('分发模板', { exact: true })).toBeVisible();
   await expect(dialog.getByText('邮件附件', { exact: true })).toBeVisible();
   await expect(dialog.getByText('guide.pdf')).toBeVisible();
+  await expect(dialog.locator('.scheme-lines').last().locator('li')).toHaveText(['guide.pdf', 'manual.pdf']);
+  await expect(dialog.getByText(/发送人数/)).toHaveCount(0);
   await expect(dialog.getByText('邮件明确失败后，可按当前启用的分发模板重新发送。')).toBeVisible();
   await expect(dialog.getByRole('combobox')).toHaveCount(0);
   await expect(dialog.locator('input[type=file]')).toHaveCount(0);
@@ -1482,6 +1545,9 @@ test('distribution includes uploaded attachments unless removed', async ({ page 
   await expect(confirmation.getByText('分发模板', { exact: true })).toBeVisible();
   await expect(confirmation.getByText('邮件附件', { exact: true })).toBeVisible();
   await expect(confirmation.getByText('模板附件与 PFX 一起打包为一个 ZIP。')).toBeVisible();
+  await expect(confirmation.getByText(/共 1 人/)).toBeVisible();
+  await expect(confirmation.getByText('manual.pdf', { exact: true })).toBeVisible();
+  await expect(confirmation.getByText(/发送人数/)).toHaveCount(0);
   await page.getByRole('button', { name: '确认发送' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).sent)).toEqual({
     selection: { ids: [1] }, type: 'MIXED', names: []
@@ -1499,10 +1565,14 @@ test('distribution includes uploaded attachments unless removed', async ({ page 
   for (const [channel, label, status] of [['EMAIL', '仅邮件', '保留钉钉状态'], ['DINGTALK', '仅钉钉', '保留邮件状态']]) {
     await page.evaluate((mode) => (window as any).openDistribution('BOUND', mode), channel);
     const single = page.getByRole('dialog', { name: '证书分发 · ' + label });
-    await expect(single.getByText(status, { exact: false })).toBeVisible();
+    await expect(single.getByText(status, { exact: false })).toHaveCount(0);
+    await expect(single.getByText('本次仅发送钉钉通知')).toHaveCount(channel === 'DINGTALK' ? 1 : 0);
+    await expect(single.getByText('邮件附件', { exact: true })).toHaveCount(channel === 'EMAIL' ? 1 : 0);
     await expect(single.getByText('guide.pdf')).toHaveCount(channel === 'EMAIL' ? 1 : 0);
     await single.getByRole('button', { name: '下一步' }).click();
-    await expect(confirmation.getByText(status, { exact: false })).toBeVisible();
+    await expect(confirmation.getByText(status, { exact: false })).toHaveCount(0);
+    await expect(confirmation.getByText('本次仅发送钉钉通知')).toHaveCount(channel === 'DINGTALK' ? 1 : 0);
+    await expect(confirmation.getByText('邮件附件', { exact: true })).toHaveCount(channel === 'EMAIL' ? 1 : 0);
     await page.getByRole('button', { name: '确认发送' }).click();
     await expect.poll(() => page.evaluate(() => (window as any).sent)).toEqual({
       selection: { ids: [1], certificateChannel: channel }, type: 'MIXED', names: []

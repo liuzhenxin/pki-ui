@@ -184,7 +184,7 @@
           <el-form-item label="任务类型">
             <el-select v-model="distributionBatchType" clearable placeholder="全部" style="width: 150px">
               <el-option label="证书分发" value="DISTRIBUTION" />
-              <el-option v-if="adUploadEnabled" label="证书上传" value="UPLOAD" />
+              <el-option v-if="adUploadEnabled" label="AD上传" value="UPLOAD" />
             </el-select>
           </el-form-item>
           <el-form-item>
@@ -205,18 +205,16 @@
         <template #header>
           <div class="distribution-heading">
             <strong>分发批次</strong>
-            <el-button icon="Refresh" :loading="distributionRecordsLoading" @click="loadDistributionRecords()">刷新</el-button>
+            <el-button icon="Refresh" :loading="distributionRecordsLoading" @click="searchDistributionRecords()">刷新</el-button>
           </div>
         </template>
         <el-table
           v-loading="distributionRecordsLoading"
           :data="distributionBatches"
           row-key="batchNo"
-          :current-row-key="activeDistributionBatchNo"
-          highlight-current-row
           border
           stripe
-          :empty-text="appliedDistributionBatchType === 'UPLOAD' ? '暂无证书上传记录' : '暂无分发批次'"
+          :empty-text="appliedDistributionBatchType === 'UPLOAD' ? '暂无AD上传记录' : '暂无分发批次'"
         >
           <el-table-column label="发送时间" min-width="170"
             ><template #default="{ row }">{{ formatDate(row.createTime) }}</template></el-table-column
@@ -293,7 +291,14 @@
                 {{ activeDistributionBatch.totalCount - activeDistributionBatch.successCount - activeDistributionBatch.failedCount }}
               </el-descriptions-item>
             </el-descriptions>
-            <el-table :data="distributionRecords" row-key="certId" border stripe empty-text="暂无本批明细">
+            <div v-if="canRetryAdBatch && distributionRecords.some(isFailedAdRecord)" class="mb12 flex justify-end">
+              <el-button type="primary" icon="Refresh" :disabled="!adRetrySelection.length || distributionRecordsLoading"
+                :loading="adRetrying" @click="retryAdUploads">重新上传</el-button>
+            </div>
+            <el-table ref="distributionRecordsTable" :data="distributionRecords" :row-key="distributionRecordKey"
+              border stripe empty-text="暂无本批明细" @selection-change="updateAdRetrySelection">
+              <el-table-column v-if="canRetryAdBatch && distributionRecords.some(isFailedAdRecord)" type="selection" width="48"
+                :selectable="isFailedAdRecord" reserve-selection />
               <el-table-column label="姓名" prop="employeeName" min-width="100" />
               <el-table-column label="域账号" prop="domainAccount" min-width="110" show-overflow-tooltip />
               <el-table-column label="序列号" prop="serialNumber" min-width="170" show-overflow-tooltip>
@@ -560,6 +565,7 @@ import {
   getEmployeeAdUploadEnabled,
   getEmployeeAdBatch,
   queueEmployeeAdBatch,
+  retryEmployeeAdBatch,
   getEmployeeCert,
   exportEmployeeCertLedger,
   getEmployeeDistributionCertificate,
@@ -727,6 +733,10 @@ const requestedDistributionBatchNo = ref('');
 const distributionReadFailures = ref(0);
 const distributionReadRetryLimit = 3;
 const activeDistributionBatch = ref<EmployeeDistributionBatch>();
+const canRetryAdBatch = computed(() => canDistribute.value && adUploadEnabled.value && activeDistributionBatch.value?.taskType === 'UPLOAD');
+const adRetrying = ref(false);
+const adRetrySelection = ref<EmployeeDistributionBatchItem[]>([]);
+const distributionRecordsTable = ref<{ clearSelection: () => void }>();
 const activeDistributionBatchNo = computed(() => activeDistributionBatch.value?.batchNo || requestedDistributionBatchNo.value);
 const distributionTaskDetail = computed(() => (activeDistributionBatch.value?.taskNo ? distributionRecords.value[0] : undefined));
 const downloadingCert = ref<EmployeeCert['id']>();
@@ -932,13 +942,9 @@ async function uploadSelectedToAd() {
   adSubmitting.value = true;
   try {
     await ElMessageBox.confirm(`确认将所选 ${ids.length} 张证书上传至 AD？`, '确认 AD 上传', { type: 'warning' });
-    const batch = unwrapData(await queueEmployeeAdBatch(ids));
+    await queueEmployeeAdBatch(ids);
     ElMessage.success('已加入 AD 上传队列');
-    distributionTaskNo.value = '';
-    distributionBatchFilter.value = '';
-    distributionBatchType.value = 'UPLOAD';
-    managementTab.value = 'distribution';
-    await searchDistributionRecords(batch);
+    await onDistributionSubmitted();
   } catch {
     // Request errors are shown by the API client.
   } finally {
@@ -1023,6 +1029,42 @@ function batchResult(batch: EmployeeDistributionBatch) {
   return { label: '待运行', type: 'info' } as const;
 }
 
+function distributionRecordKey(row: EmployeeDistributionBatchItem) {
+  return row.messageType === 'UPLOAD' ? String(row.id) : String(row.certId);
+}
+
+function isFailedAdRecord(row: EmployeeDistributionBatchItem) {
+  return row.messageType === 'UPLOAD' && row.id != null && row.sendStatus === 2;
+}
+
+function updateAdRetrySelection(selection: EmployeeDistributionBatchItem[]) {
+  adRetrySelection.value = selection.filter(isFailedAdRecord);
+}
+
+function clearAdRetrySelection() {
+  distributionRecordsTable.value?.clearSelection();
+  adRetrySelection.value = [];
+}
+
+async function retryAdUploads() {
+  const batchNo = activeDistributionBatch.value?.batchNo;
+  if (!batchNo || !canRetryAdBatch.value || adRetrying.value || distributionRecordsLoading.value) return;
+  const selected = new Set(adRetrySelection.value.map(distributionRecordKey));
+  const ids = distributionRecords.value.filter(row => isFailedAdRecord(row) && selected.has(distributionRecordKey(row))).map(row => row.id!);
+  if (!ids.length) return;
+  adRetrying.value = true;
+  try {
+    await retryEmployeeAdBatch(batchNo, ids);
+    if (activeDistributionBatch.value?.batchNo === batchNo) clearAdRetrySelection();
+    ElMessage.success('已加入 AD 重新上传队列');
+    await loadDistributionRecords();
+  } catch {
+    // Request errors are shown by the API client.
+  } finally {
+    adRetrying.value = false;
+  }
+}
+
 function recordResultLabel(status: number) {
   return ({ 0: '待运行', 1: '成功', 2: '失败', 3: '运行中' } as Record<number, string>)[status] || '-';
 }
@@ -1035,7 +1077,7 @@ async function loadBatchRecords(batchNo: string, upload: boolean): Promise<Emplo
 }
 
 function batchTypeLabel(batch: EmployeeDistributionBatch) {
-  return batch.taskType === 'UPLOAD' ? '证书上传' : batch.notice ? '业务通知' : '证书分发';
+  return batch.taskType === 'UPLOAD' ? 'AD上传' : batch.notice ? '业务通知' : '证书分发';
 }
 
 function summarizeDistributionBatch(batchNo: string, records: EmployeeDistributionBatchItem[]): EmployeeDistributionBatch | undefined {
@@ -1092,7 +1134,10 @@ async function loadDistributionRecords(retry = false) {
       : batch;
     distributionReadFailures.value = 0;
     const activeBatch = activeDistributionBatch.value;
-    if (managementTab.value === 'distribution' && [activeBatch, ...batches].some(row => row && row.totalCount > row.successCount + row.failedCount)) {
+    if (managementTab.value === 'distribution' && (
+      [activeBatch, ...batches].some(row => row && row.totalCount > row.successCount + row.failedCount)
+      || distributionRecords.value.some(row => row.messageType === 'UPLOAD' && (row.sendStatus === 0 || row.sendStatus === 3))
+    )) {
       watchDistribution();
     }
   } catch {
@@ -1115,6 +1160,7 @@ function updateManagementRoute(tab: 'ledger' | 'distribution', taskNo: string, b
 }
 
 async function selectDistributionBatch(batchNo: string) {
+  clearAdRetrySelection();
   requestedDistributionBatchNo.value = batchNo;
   activeDistributionBatch.value = undefined;
   distributionRecords.value = [];
@@ -1123,6 +1169,7 @@ async function selectDistributionBatch(batchNo: string) {
 }
 
 function searchDistributionRecords(batchNo = '', updateRoute = true) {
+  clearAdRetrySelection();
   distributionDetailsOpen.value = false;
   appliedDistributionTaskNo.value = distributionTaskNo.value.trim();
   appliedBatchFilter.value = distributionBatchFilter.value.trim();

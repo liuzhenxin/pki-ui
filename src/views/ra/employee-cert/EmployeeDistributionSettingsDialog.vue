@@ -92,10 +92,16 @@
         <el-form-item label="AD 写入测试">
           <el-input v-model="adTestEmail" placeholder="测试用户邮箱" class="mb8" />
           <input ref="adFilePicker" type="file" hidden accept=".cer" @change="chooseAdFile" />
-          <el-button @click="adFilePicker?.click()">选择 CER</el-button>
-          <span v-if="adTestFile" class="ml8">{{ adTestFile.name }}</span>
-          <el-button class="ml8" :loading="adTesting" :disabled="!adTestEmail.trim() || !adTestFile || !adConfig.host"
-            @click="runAdTest">写入并回读</el-button>
+          <div class="ad-test-actions">
+            <el-button :disabled="adTesting" @click="adFilePicker?.click()">选择 CER</el-button>
+            <el-button :loading="adTesting" :disabled="!adTestEmail.trim() || !adTestFile || !adConfig.host"
+              @click="runAdTest">写入并回读</el-button>
+            <el-button :disabled="adTesting || !adTestEmail.trim() || !adConfig.host" :loading="currentAdCertificates?.loading" @click="viewAdCertificates">查看当前证书</el-button>
+          </div>
+          <div v-if="adTestFile" class="ad-test-file">
+            <span :title="adTestFile.name">{{ adTestFile.name }}</span>
+            <el-button link icon="Delete" aria-label="移除已选 CER 文件" :disabled="adTesting" @click="adTestFile = undefined" />
+          </div>
         </el-form-item>
       </template>
     </el-form>
@@ -166,15 +172,18 @@
       >
     </template>
   </el-dialog>
+  <EmployeeAdCertificatesDialog ref="currentAdCertificates" />
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import EmployeeAdCertificatesDialog from '../components/EmployeeAdCertificatesDialog.vue';
 import {
   getEmployeeAdConfig,
   saveEmployeeAdConfig,
   testEmployeeAdConfig,
+  readEmployeeAdTestCertificates,
   type EmployeeAdConfig,
   getEmployeeCertDistributionSettings,
   getEmployeeCertOpsSettings,
@@ -201,8 +210,18 @@ const adTestEmail = ref('');
 const adFilePicker = ref<HTMLInputElement>();
 const adTestFile = ref<File>();
 const adTesting = ref(false);
+const currentAdCertificates = ref<InstanceType<typeof EmployeeAdCertificatesDialog>>();
+
+function viewAdCertificates() {
+  const config = adConfig.value;
+  const email = adTestEmail.value.trim();
+  if (config && email) {
+    void currentAdCertificates.value?.open(async () => unwrapData(await readEmployeeAdTestCertificates(config, email)));
+  }
+}
 
 function clearSecrets() {
+  currentAdCertificates.value?.cancel();
   distributionConfig.value.secretKey = '';
   if (adConfig.value) adConfig.value.password = '';
   adTestFile.value = undefined;
@@ -383,6 +402,10 @@ defineExpose({ open });
 </script>
 
 <style scoped>
+.ad-test-actions { display: flex; flex-wrap: nowrap; width: 100%; gap: 8px; overflow-x: auto; }
+.ad-test-actions :deep(.el-button) { flex: none; margin-left: 0; }
+.ad-test-file { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin-top: 6px; }
+.ad-test-file span { min-width: 0; overflow-wrap: anywhere; }
 .distribution-settings-header {
   display: flex;
   align-items: flex-start;

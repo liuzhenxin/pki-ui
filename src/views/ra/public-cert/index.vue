@@ -67,9 +67,9 @@
         <el-col v-if="managementTab === 'records'" :span="1.5">
           <el-button v-hasPermi="['ra:public-cert:add']" type="primary" plain icon="Plus" @click="openCreate">新增</el-button>
         </el-col>
-        <el-col :span="1.5">
+        <div class="ledger-toolbar-actions">
           <el-dropdown v-if="managementTab === 'records'" trigger="click" :disabled="!selectedRows.length" @command="batchLedgerAction">
-            <el-button plain :disabled="!selectedRows.length">操作</el-button>
+            <el-button plain icon="Operation" :disabled="!selectedRows.length">操作</el-button>
             <template #dropdown><el-dropdown-menu>
               <el-dropdown-item v-hasPermi="['ra:public-cert:edit']" command="enable">开启提醒</el-dropdown-item>
               <el-dropdown-item v-hasPermi="['ra:public-cert:edit']" command="disable">关闭提醒</el-dropdown-item>
@@ -77,7 +77,7 @@
             </el-dropdown-menu></template>
           </el-dropdown>
           <el-button v-hasPermi="['ra:public-cert:export']" type="success" plain icon="Download" @click="handleExport">导出</el-button>
-        </el-col>
+        </div>
         <el-col v-if="managementTab === 'records'" :span="1.5"><el-button v-hasPermi="['ra:public-cert:edit']" plain icon="RefreshRight" @click="refreshPersonnel">刷新状态</el-button></el-col>
         <el-col v-if="managementTab === 'records'" :span="1.5">
           <el-button v-hasPermi="['ra:public-cert:type']" plain icon="Collection" @click="openTypes">证书类型</el-button>
@@ -143,7 +143,24 @@
     </el-card>
 
     <el-dialog v-model="deliveryLogsOpen" title="通知记录" width="min(1120px, 96vw)" append-to-body>
-      <BusinessDeliveryLogs v-if="deliveryLogsOpen" module="public" @certificate="(id) => { deliveryLogsOpen = false; openDetail({ id }); }" />
+      <BusinessDeliveryLogs v-if="deliveryLogsOpen" module="public"
+        @certificate="(id) => openDetail({ id }).then(() => { deliveryLogsOpen = false; }).catch(() => {})" />
+    </el-dialog>
+    <el-dialog v-model="reviewOpen" title="批量审核" width="min(540px, 94vw)" append-to-body :close-on-click-modal="!auditing">
+      <p>确认{{ reviewApprove ? '通过' : '驳回' }}所选 {{ reviewIds.length }} 条记录？</p>
+      <el-input v-model="reviewComment" type="textarea" :rows="3" maxlength="1000" placeholder="审核意见（选填）" />
+      <div class="mt8 flex flex-wrap gap-2">
+        <el-tag v-for="opinion in reviewOpinions" :key="opinion" closable style="height: auto; max-width: 100%; white-space: normal"
+          @close="removeReviewOpinion(opinion)">
+          <el-button link type="primary" style="height: auto; white-space: normal; overflow-wrap: anywhere" @click="reviewComment = opinion">{{ opinion }}</el-button>
+        </el-tag>
+        <el-button link type="primary" :disabled="!reviewComment.trim() || reviewOpinions.includes(reviewComment.trim())"
+          @click="saveReviewOpinion">保存为常用意见</el-button>
+      </div>
+      <template #footer>
+        <el-button :disabled="auditing" @click="reviewOpen = false">取消</el-button>
+        <el-button type="primary" :loading="auditing" @click="confirmBatchAudit">确认</el-button>
+      </template>
     </el-dialog>
 
     <el-drawer v-model="formOpen" :title="form.id ? '修改录入证书' : '新增录入证书'" size="min(1040px, 100vw)" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" append-to-body>
@@ -158,7 +175,7 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="域名" prop="domainName" :required="domainRequired">
+            <el-form-item label="域名" prop="domainName" :class="{ 'is-required': domainRequired }">
               <el-input v-model="form.domainName" type="textarea" :rows="3" maxlength="500" placeholder="多个域名按行填写" />
             </el-form-item>
           </el-col>
@@ -273,14 +290,9 @@
           <template #default="{ row }">{{ fileSize(row.fileSize) }}</template>
         </el-table-column>
       </el-table>
-      <el-divider content-position="left">审核记录</el-divider>
-      <el-timeline>
-        <el-timeline-item v-for="entry in detailTimeline" :key="entry.key" :timestamp="formatDateTime(entry.time)" :type="entry.color">
-          {{ entry.text }}
-        </el-timeline-item>
-      </el-timeline>
-      <el-divider content-position="left">通知记录</el-divider>
-      <BusinessDeliveryLogs v-if="detailOpen && detail.cert?.id != null" module="public" :certificate-id="detail.cert.id" timeline />
+      <el-divider content-position="left">审核与通知记录</el-divider>
+      <BusinessDeliveryLogs v-if="detailOpen && detail.cert?.id != null" module="public" :certificate-id="detail.cert.id"
+        :audit-entries="detailTimeline" timeline />
     </el-drawer>
 
     <el-dialog v-model="employeeOpen" title="选择员工" width="min(940px, 96vw)" append-to-body
@@ -524,7 +536,9 @@ import auth from '@/plugins/auth';
 import { isFawvwEmployeeSourceActive } from '@/utils/fawvwEmployeeStatus';
 import { ElMessage, ElMessageBox, FormInstance, FormRules, type UploadUserFile } from 'element-plus';
 import UsageTable from './UsageTable.vue';
+import { useUserStore } from '@/store/modules/user';
 import { publicCertDomainRequired, publicCertUsageError, publicCertEditValues, selectCertificateMaintainer } from '@/utils/publicCertForm';
+import type { BusinessAuditTimelineEntry } from '@/utils/businessNoticeTimeline';
 import {
   auditPublicCerts,
   createPublicCertLedger,
@@ -559,10 +573,11 @@ import { FawvwEmployee, pageFawvwEmployees } from '@/api/ra/employee';
 
 type PickerTarget = 'owner' | 'grant';
 
-const detailTimeline = computed(() => (detail.value.auditLogs || []).map((log) => ({
-  key: log.id, time: log.createTime, color: 'info' as const,
+const detailTimeline = computed<BusinessAuditTimelineEntry[]>(() => (detail.value.auditLogs || []).map((log) => ({
+  id: log.id, time: log.createTime,
+  color: log.action === 'APPROVE' ? 'success' : log.action === 'REJECT' ? 'danger' : log.action === 'SUBMIT' ? 'primary' : 'info',
   text: `${log.operatorName || '-'} ${actionName(log.action)}：${log.comment || '-'}`
-})).sort((left, right) => (right.time || '').localeCompare(left.time || '')));
+})));
 const deliveryLogsOpen = ref(false);
 const businessNoticeSettings = ref<InstanceType<typeof BusinessNoticeSettingsDialog>>();
 const rows = ref<PublicCert[]>([]);
@@ -583,6 +598,11 @@ const showSearch = ref(true);
 const formOpen = ref(false);
 const detailOpen = ref(false);
 const auditing = ref(false);
+const reviewOpen = ref(false);
+const reviewApprove = ref(true);
+const reviewIds = ref<NonNullable<PublicCert['id']>[]>([]);
+const reviewComment = ref('');
+const reviewOpinions = ref<string[]>([]);
 const employeeOpen = ref(false);
 const typeOpen = ref(false);
 const grantOpen = ref(false);
@@ -994,18 +1014,55 @@ async function saveSessionTimeout() {
   finally { sessionSaving.value = false; }
 }
 
-async function batchAudit(approve: boolean) {
+function reviewStorageKey() {
+  return `ra:public-cert:review-opinions:${useUserStore().userId}`;
+}
+
+function updateReviewOpinions(values: string[]) {
+  reviewOpinions.value = values;
+  try {
+    localStorage.setItem(reviewStorageKey(), JSON.stringify(values));
+  } catch {
+    ElMessage.warning('浏览器无法保存常用审核意见');
+  }
+}
+
+function saveReviewOpinion() {
+  const opinion = reviewComment.value.trim();
+  if (!opinion || reviewOpinions.value.includes(opinion)) return;
+  if (reviewOpinions.value.length >= 20) {
+    ElMessage.warning('最多保存 20 条常用审核意见');
+    return;
+  }
+  updateReviewOpinions([...reviewOpinions.value, opinion]);
+}
+
+function removeReviewOpinion(opinion: string) {
+  updateReviewOpinions(reviewOpinions.value.filter((value) => value !== opinion));
+}
+
+function batchAudit(approve: boolean) {
   if (managementTab.value !== 'audit' || auditing.value || loading.value) return;
   const ids = selectedRows.value.filter((row) => row.approvalStatus === 'PENDING').map((row) => row.id!);
   if (!ids.length) return;
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(reviewStorageKey()) || '[]');
+    reviewOpinions.value = Array.isArray(saved) ? saved.filter((value): value is string => typeof value === 'string') : [];
+  } catch {
+    reviewOpinions.value = [];
+  }
+  reviewIds.value = ids;
+  reviewApprove.value = approve;
+  reviewComment.value = '';
+  reviewOpen.value = true;
+}
+
+async function confirmBatchAudit() {
+  if (managementTab.value !== 'audit' || auditing.value || !reviewIds.value.length) return;
   auditing.value = true;
   try {
-    const result = await ElMessageBox.prompt(`确认${approve ? '通过' : '驳回'}所选 ${ids.length} 条记录？`, '批量审核', {
-      inputPlaceholder: approve ? '审核意见（选填）' : '驳回原因（必填）',
-      inputValidator: (value) => approve || !!value?.trim() || '请输入驳回原因'
-    }).catch(() => undefined);
-    if (!result || managementTab.value !== 'audit') return;
-    await auditPublicCerts(ids, approve, result.value || '审核通过');
+    await auditPublicCerts(reviewIds.value, reviewApprove.value, reviewComment.value.trim());
+    reviewOpen.value = false;
     ElMessage.success('审核完成');
     await loadList();
   } finally {
@@ -1176,11 +1233,12 @@ function actionName(action?: string) {
       {
         CREATE: '创建',
         UPDATE: '修改',
-        SUBMIT: '提交',
-        APPROVE: '通过',
-        REJECT: '驳回',
+        SUBMIT: '提交审核',
+        APPROVE: '审核通过',
+        REJECT: '审核驳回',
         ATTACHMENT: '附件',
-        ARCHIVE: '归档'
+        ARCHIVE: '归档',
+        SUPERSEDE: '替换台账版本'
       } as Record<string, string>
     )[action || ''] || action
   );
@@ -1259,6 +1317,14 @@ useRaListRefreshOnReturn(loadList);
 
   .toolbar-row {
     align-items: center;
+  }
+
+  .ledger-toolbar-actions {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 12px;
+    padding-inline: 5px;
   }
 
   .inline-picker {

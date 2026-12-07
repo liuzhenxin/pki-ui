@@ -151,18 +151,18 @@
           </template>
         </el-table-column>
       </el-table>
-      <div v-if="total > 0" class="ca-pagination">
+      <pagination
+        class="ca-pagination"
+        v-model:page="queryParams.pageNum"
+        v-model:limit="queryParams.pageSize"
+        :total="total"
+        :auto-scroll="false"
+        layout="slot, sizes, prev, pager, next, jumper"
+        float="none"
+        @pagination="loadList"
+      >
         <span class="ca-group-count">共 {{ total }} 组</span>
-        <pagination
-          v-model:page="queryParams.pageNum"
-          v-model:limit="queryParams.pageSize"
-          :total="total"
-          :auto-scroll="false"
-          layout="sizes, prev, pager, next, jumper"
-          float="none"
-          @pagination="loadList"
-        />
-      </div>
+      </pagination>
     </el-card>
 
     <el-drawer v-model="chainOpen" title="证书链" size="min(900px, 95vw)" append-to-body>
@@ -184,7 +184,8 @@
     </el-drawer>
 
     <el-dialog v-model="deliveryLogsOpen" title="通知记录" width="min(1120px, 96vw)" append-to-body>
-      <BusinessDeliveryLogs v-if="deliveryLogsOpen" module="root" />
+      <BusinessDeliveryLogs v-if="deliveryLogsOpen" module="root"
+        @certificate="(id) => openDetail({ id }).then(() => { deliveryLogsOpen = false; }).catch(() => {})" />
     </el-dialog>
 
     <el-dialog v-model="importOpen" title="导入根证书及中间证书链" width="min(650px, 96vw)" append-to-body @closed="resetImport">
@@ -230,7 +231,7 @@
           <el-descriptions-item label="证书名称">{{ detail.certificate.displayName }}</el-descriptions-item>
           <el-descriptions-item label="证书类型">{{ detail.certificate.certificateType === 'ROOT' ? '根证书' : '中间证书' }}</el-descriptions-item>
           <el-descriptions-item label="所属根证书">{{ rootName(detail.certificate) }}</el-descriptions-item>
-          <el-descriptions-item label="链路校验">
+          <el-descriptions-item v-if="detailChain" label="链路校验">
             <el-tag :type="detailChain?.linked ? 'success' : 'danger'">{{ detailChain?.linked ? '签名匹配' : '链路异常' }}</el-tag>
             <span v-if="detailChain?.warning" class="ml8">{{ detailChain.warning }}</span>
           </el-descriptions-item>
@@ -257,7 +258,7 @@
           <el-descriptions-item label="SHA-256 指纹">{{ detail.certificate.fingerprint }}</el-descriptions-item>
         </el-descriptions>
         <el-collapse v-if="detail.certificate.certificatePem" v-model="pemPanels" class="mt12">
-          <el-collapse-item name="pem" title="PEM 证书正文">
+          <el-collapse-item name="pem" title="PEM 证书">
             <el-radio-group v-model="pemView" size="small" class="mb8" aria-label="PEM 证书呈现方式">
               <el-radio-button value="raw">原始</el-radio-button>
               <el-radio-button value="readable">查看</el-radio-button>
@@ -538,11 +539,11 @@ async function handleImport() {
   }
 }
 
-async function openDetail(row: ChainNode) {
+async function openDetail(row: Pick<ChainNode, 'id'> & Partial<Pick<ChainNode, 'linked' | 'warning'>>) {
   pemPanels.value = ['pem'];
   pemView.value = 'raw';
   detail.value = unwrap<FawvwCaCertificateDetail>(await getFawvwCaCertificateDetail(row.id));
-  detailChain.value = { linked: row.linked, warning: row.warning };
+  detailChain.value = row.linked == null ? undefined : { linked: row.linked, warning: row.warning || '' };
   detailOpen.value = true;
 }
 function openEdit(row: FawvwCaCertificate) {
@@ -584,10 +585,8 @@ useRaListRefreshOnReturn(async () => {
 </script>
 
 <style scoped lang="scss">
-.ca-pagination { display: flex; align-items: flex-start; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
-.ca-pagination :deep(.pagination-container) { flex: 0 1 auto; min-width: 0; margin: 0; padding: 0; }
 .ca-pagination :deep(.el-pagination) { flex-wrap: wrap; justify-content: flex-end; }
-.ca-group-count { color: var(--el-text-color-regular); font-size: var(--el-font-size-base); line-height: 32px; white-space: nowrap; }
+.ca-group-count { color: var(--el-text-color-regular); white-space: nowrap; }
 
 .fawvw-ca-cert-page {
   .query-card {

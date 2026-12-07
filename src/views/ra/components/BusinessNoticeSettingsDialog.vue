@@ -33,7 +33,9 @@
                 {{ description }}
               </el-descriptions-item>
             </el-descriptions>
-            <p class="mt8">示例：<code>{{ variable('recipientName') }}，证书 {{ variable('serialNumber') }} {{ variable('expiryText') }}。</code></p>
+            <p class="mt8">
+              示例：<code>{{ variable('recipientName') }}，证书 {{ variable('serialNumber') }} {{ variable('expiryText') }}。</code>
+            </p>
           </el-collapse-item>
         </el-collapse>
         <el-collapse>
@@ -111,36 +113,77 @@ const categories = computed(() => [
       ]
     : [])
 ]);
-const certificateLabels: Record<string, string> = {
-  certificateName: '证书名称。内网证书使用主题，主题为空时使用序列号。',
-  subject: '证书主题', issuer: '颁发者或颁发机构', serialNumber: '证书序列号',
-  notBefore: '生效时间', notAfter: '到期时间', profileName: '签发模板名称',
-  certTypeName: '证书类型', domainName: '证书关联的域名', vendor: '供应商',
-  applicantAccount: '申请人域账号', applicantName: '申请人姓名', departmentName: '证书使用人或维护人的科室',
-  systemName: '使用系统。录入证书有多条使用记录时，按顺序用顿号连接。',
-  usageScenario: '使用场景。录入证书有多条使用记录时，按顺序用顿号连接。',
-  maintainerAccount: '维护人域账号', maintainerName: '维护人姓名'
-};
-const moduleCertificateFields = {
-  root: ['certificateName', 'subject', 'issuer', 'serialNumber', 'notBefore', 'notAfter'],
-  intranet: ['certificateName', 'subject', 'issuer', 'serialNumber', 'notBefore', 'notAfter', 'profileName',
-    'applicantAccount', 'applicantName', 'departmentName', 'systemName', 'usageScenario'],
-  public: ['certTypeName', 'domainName', 'issuer', 'serialNumber', 'vendor', 'notBefore', 'notAfter',
-    'maintainerAccount', 'maintainerName', 'departmentName', 'systemName', 'usageScenario']
+const moduleVariables: Record<NoticeModule, [string, string][]> = {
+  root: [
+    ['certificateName', '根证书管理列表中的证书名称'],
+    ['subject', '根证书或中间证书的主题 DN'],
+    ['issuer', '根证书或中间证书的颁发者 DN'],
+    ['certTypeName', '证书类型，显示根证书或中间证书'],
+    ['certificateTable', '根证书或中间证书的基本信息表']
+  ],
+  intranet: [
+    ['certificateName', '内网证书主题，主题为空时使用证书序列号'],
+    ['subject', '内网证书的主题'],
+    ['issuer', '内网证书的颁发者'],
+    ['certTypeName', '证书类型，取内网证书列表中的证书模板'],
+    ['profileName', '内网证书列表中的证书模板名称'],
+    ['applicantAccount', '证书申请人（使用人）的域账号'],
+    ['applicantName', '证书申请人（使用人）的姓名'],
+    ['departmentName', '台账内证书申请人（使用人）的科室'],
+    ['ownerName', '员工目录中关联的证书使用人姓名'],
+    ['systemName', '台账内填写的使用系统名称'],
+    ['usageScenario', '台账内填写的使用场景'],
+    ['certificateTable', '内网证书及其台账登记信息表']
+  ],
+  public: [
+    ['certTypeName', '录入证书详情中的证书类型'],
+    ['domainName', '录入证书详情中的证书域名'],
+    ['issuer', '录入证书详情中的颁发机构'],
+    ['vendor', '录入证书详情中的供应商'],
+    ['maintainerAccount', '证书维护人的域账号'],
+    ['maintainerName', '证书维护人的姓名'],
+    ['departmentName', '录入证书台账中的科室'],
+    ['ownerName', '关联人员的姓名，离职提醒取证书维护人'],
+    ['systemName', '使用情况中的系统名称，多条以顿号连接'],
+    ['usageScenario', '使用情况中的使用场景，多条以顿号连接'],
+    ['systemOwner', '使用情况中的系统负责人，多条以顿号连接'],
+    ['usageDomain', '使用情况中的使用域名，多条以顿号连接'],
+    ['usageTable', '录入证书各条使用明细组成的表格'],
+    ['certificateTable', '录入证书的基本信息和各条使用明细'],
+    ['submitterName', '提交证书录入申请的人员姓名'],
+    ['approvalResult', '待审批通知显示待审核，审批结果通知显示已通过或未通过'],
+    ['approvalColor', '审批结果对应的颜色值。待审核为橙色 #e6a23c，已通过为绿色 #67c23a，未通过为红色 #f56c6c'],
+    ['approvalComment', '管理员给出的审核意见，未填写时为空'],
+    ['approvalTime', '审批/提交时间。待审批通知取用户提交时间，审批结果通知取管理员审批时间']
+  ]
 };
 const noticeVariables = computed<[string, string][]>(() => {
   const variables: [string, string][] = [
-    ['recipientName', '本条通知的收件人'], ['recipientRole', '收件人的角色，例如证书管理员'],
-    ['expiryText', '例如“有效期还有 7 天”或“已过期”'], ['days', '剩余天数，到期日为 0，已过期按自然日计为负数'],
-    ['certificateTable', '完整证书信息，录入证书还包括各条使用记录']
+    ['recipientName', '本条通知的收件人'],
+    ['recipientRole', '收件人的角色，例如证书管理员'],
+    ['expiryText', '例如“有效期还有 7 天”或“已过期”'],
+    ['days', '剩余天数，到期日为 0，已过期按自然日计为负数'],
+    ['serialNumber', '当前证书的序列号'],
+    ['notBefore', '当前证书的生效时间'],
+    ['notAfter', '当前证书的到期时间']
   ];
-  if (props.module !== 'root') variables.push(['ownerName', '关联的证书使用人或维护人']);
-  if (props.module === 'public') {
-    variables.push(['submitterName', '录入提交人'], ['approvalResult', '审批结果'], ['approvalColor', '审批结果颜色'],
-      ['approvalComment', '审核意见'], ['updateUrl', '录入端访问地址'], ['usageTable', '所有系统的使用明细'],
-      ['systemOwner', '使用记录中的系统负责人，按顺序用顿号连接'], ['usageDomain', '使用域名，按顺序用顿号连接']);
+  if (props.module !== 'root') {
+    const isPublic = props.module === 'public';
+    variables.push(
+      ['departureCount', '本轮离职提醒涉及的离职人数，同一人只计一次'],
+      ['departureNames', '本轮离职人员的用户名，多个用顿号连接'],
+      ['departureAccounts', '本轮离职人员的域账号，多个用顿号连接'],
+      ['departureDepartments', '本轮离职人员的科室，多个用顿号连接'],
+      [
+        'departureCertificates',
+        isPublic ? '离职关联域名，取证书详情中的域名，多个用顿号连接' : '离职关联证书名称，取主题，主题为空时取序列号，多个用顿号连接'
+      ],
+      ['departureSerialNumbers', '离职关联证书的序列号，多个用顿号连接'],
+      ['departureCertificateTypes', isPublic ? '离职关联证书的证书类型，多个用顿号连接' : '离职关联证书的证书模板，多个用顿号连接'],
+      ['departureTable', '本轮离职人员与关联证书的台账信息表，每张关联证书一行']
+    );
   }
-  return [...variables, ...moduleCertificateFields[props.module].map((field): [string, string] => [field, certificateLabels[field]])];
+  return [...variables, ...moduleVariables[props.module]];
 });
 
 function variable(key: string) {

@@ -17,7 +17,7 @@ describe('certificate download validation', () => {
     await expect(certificateDownloadBlob(blob, 'application/zip', 'RA_EMPLOYEE_CERT_')).rejects.toThrow(message);
     await expect(certificateDownloadBlob(blob, 'application/zip')).rejects.toThrow('服务器返回了错误响应');
   });
-  it('preserves binary CER/P7B/PKCS12 responses', async () => {
+  it('preserves binary DER/P7B/PKCS12 responses', async () => {
     const buffer = new Uint8Array([0x30, 0x82, 0x01, 0x02, 0xff]).buffer;
     const blob = await certificateDownloadBlob({ data: buffer }, 'application/pkix-cert');
     expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array(buffer));
@@ -61,13 +61,15 @@ describe('issued result certificate formats', () => {
   const leaf = createCertificate('01');
   const issuer = createCertificate('02');
 
-  it.each(['pem', 'crt'] as const)('exports a single PEM certificate as %s', async (format) => {
+  it.each(['pem', 'cer', 'crt'] as const)('exports a single Base64 X.509 certificate as %s', async (format) => {
     const blob = await issuedCertificateBlob(leaf, format, issuer);
-    expect(forge.pki.certificateFromPem(await blob.text()).serialNumber).toBe('01');
+    const text = await blob.text();
+    expect(text).toMatch(/^-----BEGIN CERTIFICATE-----\n/);
+    expect(forge.pki.certificateFromPem(text).serialNumber).toBe('01');
   });
 
-  it.each(['cer', 'der'] as const)('exports %s as DER', async (format) => {
-    const blob = await issuedCertificateBlob(leaf, format);
+  it('exports DER as binary', async () => {
+    const blob = await issuedCertificateBlob(leaf, 'der');
     const cert = forge.pki.certificateFromAsn1(forge.asn1.fromDer(forge.util.binary.raw.encode(new Uint8Array(await blob.arrayBuffer()))));
     expect(cert.serialNumber).toBe('01');
   });

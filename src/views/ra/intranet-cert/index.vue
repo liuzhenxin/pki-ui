@@ -138,43 +138,44 @@
     </el-card>
 
     <el-dialog v-model="deliveryLogsOpen" title="通知记录" width="min(1120px, 96vw)" append-to-body>
-      <BusinessDeliveryLogs v-if="deliveryLogsOpen" module="intranet" @certificate="(id) => { deliveryLogsOpen = false; openDetail({ id }); }" />
+      <BusinessDeliveryLogs v-if="deliveryLogsOpen" module="intranet"
+        @certificate="(id) => openDetail({ id }).then(() => { deliveryLogsOpen = false; }).catch(() => {})" />
     </el-dialog>
     <RaCertDetailDialog ref="certificateDetail" />
 
-    <el-drawer v-model="formOpen" :title="form.id ? '修改内网证书台账' : form.sourceCertId ? '同步到内网证书管理' : '新增内网证书台账'" size="680px" append-to-body>
+    <el-drawer v-model="formOpen" :title="form.id ? '修改内网证书台账' : !manualCertificate ? '同步到内网证书管理' : '新增内网证书台账'" size="680px" append-to-body>
       <el-form ref="formRef" :model="form" :rules="rules" label-width="112px">
         <el-divider content-position="left">证书信息</el-divider>
         <el-form-item label="证书来源">
-          <el-tag :type="form.sourceCertId ? 'success' : 'info'" effect="plain">{{ form.sourceCertId ? '已签发证书' : '手工录入' }}</el-tag>
+          <el-tag :type="manualCertificate ? 'info' : 'success'" effect="plain">{{ manualCertificate ? '手工录入' : '已签发证书' }}</el-tag>
         </el-form-item>
         <el-form-item label="证书序列号" prop="serialNumber">
-          <el-input v-model="form.serialNumber" :readonly="!!form.id || !!form.sourceCertId" clearable placeholder="请输入证书序列号" />
+          <el-input v-model="form.serialNumber" :readonly="!manualCertificate" clearable placeholder="请输入证书序列号" @change="lookupManualSerial()" />
         </el-form-item>
         <el-form-item label="证书主题">
-          <el-input v-model="form.subject" :readonly="!!form.id || !!form.sourceCertId" type="textarea" :rows="2" placeholder="证书主题" />
+          <el-input v-model="form.subject" :readonly="!manualCertificate" type="textarea" :rows="2" placeholder="证书主题" />
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="颁发者">
-              <el-input v-model="form.issuer" :readonly="!!form.id || !!form.sourceCertId" clearable placeholder="证书颁发者" />
+              <el-input v-model="form.issuer" :readonly="!manualCertificate" clearable placeholder="证书颁发者" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="证书模板">
-              <el-input v-model="form.profileName" :readonly="!!form.id || !!form.sourceCertId" clearable placeholder="证书模板名称" />
+              <el-input v-model="form.profileName" :readonly="!manualCertificate" clearable placeholder="证书模板名称" />
             </el-form-item>
           </el-col>
         </el-row>
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="生效时间">
-              <el-date-picker v-model="form.notBefore" :disabled="!!form.id || !!form.sourceCertId" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="生效时间" style="width: 100%" />
+            <el-form-item label="生效时间" prop="notBefore">
+              <el-date-picker v-model="form.notBefore" :disabled="certificateLookupLoading || !!matchedCertificate?.notBefore" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="生效时间" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="到期时间">
-              <el-date-picker v-model="form.notAfter" :disabled="!!form.id || !!form.sourceCertId" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="到期时间" style="width: 100%" />
+            <el-form-item label="到期时间" prop="notAfter">
+              <el-date-picker v-model="form.notAfter" :disabled="certificateLookupLoading || !!matchedCertificate?.notAfter" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="到期时间" style="width: 100%" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -230,7 +231,13 @@
         <el-descriptions-item label="备注">{{ detail.remark || '-' }}</el-descriptions-item>
       </el-descriptions>
       <el-divider content-position="left">通知记录</el-divider>
-      <BusinessDeliveryLogs v-if="detailOpen && detail.id != null" module="intranet" :certificate-id="detail.id" timeline />
+      <BusinessDeliveryLogs
+        v-if="detailOpen && detail.id != null"
+        module="intranet"
+        :certificate-id="detail.id"
+        :intake-time="detail.createTime"
+        timeline
+      />
     </el-drawer>
 
     <el-dialog v-model="employeeOpen" title="选择申请人" width="980px" append-to-body>
@@ -297,6 +304,7 @@ import {
   IntranetCertQuery,
   pageIntranetCerts,
   prefillIntranetCert,
+  matchIntranetCertSerial,
   refreshIntranetOwnerStatus,
   removeIntranetCert,
   saveIntranetCert
@@ -355,8 +363,24 @@ const emptyForm = (): Partial<IntranetCert> => ({
   remark: ''
 });
 
+const blankApplicant = {
+  applicantEmployeeId: undefined, applicantIdentityKey: undefined,
+  applicantName: '', applicantAccount: '', applicantEmail: '',
+  applicantDeptId: undefined, applicantDeptName: '', applicantDeptPath: '', applicantStatus: 'UNKNOWN'
+} satisfies Partial<IntranetCert>;
 const form = reactive<Partial<IntranetCert>>(emptyForm());
+const manualCertificate = computed(() => form.sourceType === 'MANUAL');
+const matchedCertificate = ref<IntranetCertPrefill['cert']>();
+const certificateLookupLoading = ref(false);
+let serialLookupRequest = 0;
+let checkedSerial: string | undefined;
+let originalSerial: string | undefined;
+let applicantPicked = false;
+let applicantPrefilled = false;
+
 const rules: FormRules = {
+  notBefore: [{ required: true, message: '请选择生效时间', trigger: 'change' }],
+  notAfter: [{ required: true, message: '请选择到期时间', trigger: 'change' }],
   serialNumber: [{ required: true, message: '请输入证书序列号', trigger: 'blur' }],
   applicantName: [{ required: true, message: '请选择申请人', trigger: 'change' }],
   systemName: [{ required: true, message: '请输入系统名称', trigger: 'blur' }]
@@ -439,6 +463,13 @@ function resetQuery() {
 }
 
 function resetForm() {
+  serialLookupRequest++;
+  checkedSerial = undefined;
+  originalSerial = undefined;
+  matchedCertificate.value = undefined;
+  certificateLookupLoading.value = false;
+  applicantPicked = false;
+  applicantPrefilled = false;
   Object.keys(form).forEach((key) => Reflect.deleteProperty(form, key));
   Object.assign(form, emptyForm());
   formRef.value?.clearValidate();
@@ -453,7 +484,58 @@ async function openEdit(row: IntranetCert) {
   const data = unwrap<IntranetCert>(await getIntranetCert(row.id!));
   resetForm();
   Object.assign(form, data);
+  form.notBefore = data.notBefore?.replace('T', ' ') || '';
+  form.notAfter = data.notAfter?.replace('T', ' ') || '';
+  originalSerial = data.serialNumber;
+  applicantPrefilled = manualCertificate.value && (data.applicantAutoPrefilled === true
+    || (data.applicantAutoPrefilled == null && data.sourceCertId != null));
+  applicantPicked = data.applicantEmployeeId != null && !applicantPrefilled;
   formOpen.value = true;
+  await lookupManualSerial(true);
+}
+
+function useMatchedCertificate(cert: IntranetCertPrefill['cert'], clearOldDates: boolean) {
+  if (cert?.notBefore) form.notBefore = cert.notBefore.replace('T', ' ');
+  else if (clearOldDates && matchedCertificate.value?.notBefore) form.notBefore = '';
+  if (cert?.notAfter) form.notAfter = cert.notAfter.replace('T', ' ');
+  else if (clearOldDates && matchedCertificate.value?.notAfter) form.notAfter = '';
+  matchedCertificate.value = cert;
+}
+
+async function lookupManualSerial(editing = false) {
+  if (!manualCertificate.value && !editing) return true;
+  const serial = (form.serialNumber || '').trim();
+  if (checkedSerial === serial) return true;
+  const request = ++serialLookupRequest;
+  if (applicantPrefilled && serial !== (checkedSerial ?? originalSerial)) {
+    Object.assign(form, blankApplicant);
+    form.applicantAutoPrefilled = undefined;
+    applicantPrefilled = false;
+  }
+  if (!serial || !auth.hasPermi('ra:cert')) {
+    useMatchedCertificate(undefined, true);
+    checkedSerial = serial;
+    certificateLookupLoading.value = false;
+    return true;
+  }
+  const changed = checkedSerial !== undefined && checkedSerial !== serial;
+  certificateLookupLoading.value = true;
+  try {
+    const detail = unwrap<IntranetCertPrefill>(await matchIntranetCertSerial(serial, originalSerial === serial ? form.sourceCertId : undefined));
+    if (request !== serialLookupRequest || serial !== (form.serialNumber || '').trim() || !formOpen.value) return false;
+    useMatchedCertificate(detail.cert, changed);
+    if (manualCertificate.value && !applicantPicked && detail.applicant && (!editing || form.applicantEmployeeId == null)) {
+      Object.assign(form, detail.applicant);
+      applicantPrefilled = true;
+      form.applicantAutoPrefilled = true;
+    }
+    checkedSerial = serial;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (request === serialLookupRequest) certificateLookupLoading.value = false;
+  }
 }
 
 async function openCertificateSerial(row: IntranetCert) {
@@ -510,11 +592,12 @@ async function downloadCertificate(row: IntranetCert, format: 'cer' | 'pem' | 'p
 }
 
 async function submitForm() {
-  if (!(await formRef.value?.validate().catch(() => false))) return;
+  if (saving.value) return;
   saving.value = true;
   try {
+    if (!(await lookupManualSerial()) || !(await formRef.value?.validate().catch(() => false))) return;
     const creating = form.id == null;
-    const saved = unwrap<IntranetCert>(await saveIntranetCert(form));
+    const saved = unwrap<IntranetCert>(await saveIntranetCert(manualCertificate.value && creating ? { ...form, sourceCertId: undefined } : form));
     if (creating && !saved.reminderEnabled && businessCertificateExpired(saved.notAfter)) {
       await ElMessageBox.alert('证书已过期，自动通知已关闭。如需提醒，可在台账中手动开启。', '证书已过期', { type: 'warning' }).catch(() => undefined);
     } else {
@@ -585,6 +668,9 @@ function employeeIsActive(row: FawvwEmployee) {
 }
 
 function selectEmployee(row: FawvwEmployee) {
+  applicantPicked = true;
+  applicantPrefilled = false;
+  form.applicantAutoPrefilled = false;
   Object.assign(form, {
     applicantEmployeeId: row.id,
     applicantIdentityKey: row.identityKey,
@@ -629,6 +715,8 @@ async function loadPrefillFromRoute(path: string, source: unknown, serial: unkno
       resetForm();
       const { id, ...cert } = data.cert;
       Object.assign(form, cert, data.applicant, { sourceType: 'ISSUED', sourceCertId: id });
+      form.applicantAutoPrefilled = data.applicant ? true : undefined;
+      useMatchedCertificate(data.cert, false);
       formOpen.value = true;
     }
   } catch {

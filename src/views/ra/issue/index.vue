@@ -64,6 +64,14 @@
           <CertRowAction :label="isReissueRevocationPending(row) ? '继续吊销旧证' : isExecuteType(row.businessType) ? '执行' : '签发'"
             :icon="isExecuteType(row.businessType) ? 'VideoPlay' : 'Stamp'" @click="handleIssue(row)" />
           <CertRowAction label="查看详情" icon="View" @click="handleDetail(row)" />
+          <CertRowAction v-if="row.businessType === 'cert_apply'" label="删除申请" icon="Delete" type="danger" @click="handleDelete(row)" />
+          <CertRowAction
+            v-else-if="canCancelOperation(row)"
+            label="取消申请"
+            icon="Delete"
+            type="danger"
+            @click="handleDelete(row)"
+          />
         </template>
       </el-table-column>
     </el-table>
@@ -82,7 +90,7 @@
       <el-alert
         v-if="isCertUpdate"
         class="issue-step-alert"
-        title="换密钥：使用新 CSR/公钥签发新序列号证书，旧证书将按 superseded 吊销。"
+        title="使用本次提供的新 CSR 或新密钥签发。CA 确认原证书后，会在更新完成时吊销旧证书。"
         type="warning"
         show-icon
         :closable="false"
@@ -459,97 +467,189 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="issueResultOpen" title="证书签发结果" width="920px" append-to-body class="issue-result-dialog">
-      <el-descriptions :column="2" border class="result-section">
-        <el-descriptions-item label="证书ID">{{ issueResult.certId || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="序列号">{{ issueResult.serialNumber || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="证书主题" :span="2">{{ formatCertificateSubject(issueResult.subject) }}</el-descriptions-item>
-        <el-descriptions-item label="生效时间">{{ parseTime(issuedDates.notBefore) || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="到期时间">{{ parseTime(issuedDates.notAfter) || '-' }}</el-descriptions-item>
-      </el-descriptions>
-      <div v-if="issueResult.storageType === 'USB_KEY' || issueResult.encStorageType === 'USB_KEY'" class="renewal-result-storage">
-        <el-alert :title="`${issueResultLabel}证书已写入 USBKey`" type="success" show-icon :closable="false" />
-        <el-descriptions :column="2" border size="small" class="mt-4">
-          <template v-if="issueResult.storageType === 'USB_KEY'">
-            <el-descriptions-item label="签名证书应用">{{ issueResultStorageInfo.application || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="签名证书容器">{{ issueResultStorageInfo.container || '-' }}</el-descriptions-item>
-          </template>
-          <template v-if="issueResult.encStorageType === 'USB_KEY'">
-            <el-descriptions-item label="加密证书应用">{{ issueResultEncStorageInfo.application || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="加密证书容器">{{ issueResultEncStorageInfo.container || '-' }}</el-descriptions-item>
-          </template>
-        </el-descriptions>
-      </div>
-      <el-alert
-        v-if="issueResult.storageType === 'CLIENT' || issueResult.encStorageType === 'CLIENT'"
-        class="renewal-result-storage"
-        :title="
-          issueResultType === 'cert_renewal'
-            ? '续期证书已发起下载；原私钥仍由客户端持有。'
-            : `${issueResultLabel}证书已生成，可点击下载证书；对应私钥由客户端持有。`
-        "
-        type="success"
-        show-icon
-        :closable="false"
-      />
-      <el-alert
-        v-if="issueResult.storageType === 'RA' || issueResult.encStorageType === 'RA'"
-        class="renewal-result-storage"
-        :title="
-          issueResultType === 'cert_renewal' && renewalRaDownloadStatus === 'success'
-            ? '续期证书保持 RA 私钥托管，PKCS#12 已发起下载。'
-            : `${issueResultLabel}证书使用 RA 私钥托管。`
-        "
-        :type="renewalRaDownloadStatus === 'error' ? 'warning' : 'success'"
-        show-icon
-        :closable="false"
-      />
-      <div class="result-actions">
-        <el-button icon="CopyDocument" @click="copyCert(issueResult.cert)">复制证书</el-button>
-        <el-dropdown v-if="issueResult.cert" trigger="click"
-          @command="(format) => downloadResultCertificate(issueResult.certId, issueResult.cert, issueResult.serialNumber || 'ra-cert', format)">
-          <el-button type="primary" icon="Download">下载证书 <el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item v-for="item in resultDownloadFormats" :key="item.format" :command="item.format">{{ item.label }}</el-dropdown-item>
-              <el-dropdown-item v-if="issueResult.certId && !kmcResult" command="pfx" divided>PFX 证书包</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-        <el-button v-if="canSyncIntranet" type="warning" plain icon="DocumentAdd" @click="openIntranetCertLedger(issueResult)">同步到证书管理</el-button>
-        <el-button v-if="issueResult.certificateChain" icon="Download" @click="downloadCertPem(issueResult.certificateChain, 'certificate-chain')">
-          下载证书链
-        </el-button>
-        <el-button v-if="issueResult.fileBase64" type="success" icon="Download" @click="downloadKeyStore(issueResult)"
-          >{{ issueResult.fileName?.endsWith('.jks') ? '下载 JKS' : '下载 P12' }}</el-button
-        >
-        <el-button v-else-if="kmcResult" type="success" icon="Download" :loading="kmcP12Loading" @click="downloadKmcResult">下载 P12</el-button>
-      </div>
-      <el-input v-model="issueResult.cert" type="textarea" :rows="10" readonly class="cert-result-textarea" />
-      <div v-if="issueResult.encCert" class="encryption-result">
-        <el-divider content-position="left">加密证书</el-divider>
-        <el-descriptions :column="2" border size="small">
-          <el-descriptions-item label="加密证书ID">{{ issueResult.encCertId || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="加密序列号">{{ issueResult.encSerialNumber || '-' }}</el-descriptions-item>
-        </el-descriptions>
-        <div class="encryption-actions">
-          <el-button icon="CopyDocument" @click="copyCert(issueResult.encCert)">复制加密证书</el-button>
-          <el-dropdown trigger="click"
-            @command="(format) => downloadResultCertificate(issueResult.encCertId, issueResult.encCert, issueResult.encSerialNumber || 'enc-cert', format)">
-            <el-button type="primary" icon="Download">下载加密证书 <el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item v-for="item in resultDownloadFormats" :key="item.format" :command="item.format">{{ item.label }}</el-dropdown-item>
-              </el-dropdown-menu>
+    <el-dialog
+      v-model="issueResultOpen"
+      title="证书签发结果"
+      width="min(980px, calc(100vw - 24px))"
+      top="5dvh"
+      append-to-body
+      class="issue-result-dialog"
+      @open="resetResultContent"
+    >
+      <div class="issue-result-body">
+        <div v-if="issueResult.storageType === 'USB_KEY' || issueResult.encStorageType === 'USB_KEY'" class="issue-result-storage">
+          <el-alert :title="`${issueResultLabel}证书已写入 USBKey`" type="success" show-icon :closable="false" />
+          <el-descriptions :column="2" border size="small" class="issue-result-info">
+            <template v-if="issueResult.storageType === 'USB_KEY'">
+              <el-descriptions-item label="签名证书应用">{{ issueResultStorageInfo.application || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="签名证书容器">{{ issueResultStorageInfo.container || '-' }}</el-descriptions-item>
             </template>
-          </el-dropdown>
+            <template v-if="issueResult.encStorageType === 'USB_KEY'">
+              <el-descriptions-item label="加密证书应用">{{ issueResultEncStorageInfo.application || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="加密证书容器">{{ issueResultEncStorageInfo.container || '-' }}</el-descriptions-item>
+            </template>
+          </el-descriptions>
         </div>
-        <el-input v-model="issueResult.encCert" type="textarea" :rows="8" readonly class="cert-result-textarea" />
+        <el-alert
+          v-if="issueResult.storageType === 'CLIENT' || issueResult.encStorageType === 'CLIENT'"
+          :class="{ 'issue-result-hint': showDualClientHint }"
+          :title="
+            issueResultType === 'cert_renewal'
+              ? '续期证书已生成，可点击下载证书。原私钥仍由客户端持有。'
+              : showDualClientHint
+                ? '签名证书私钥由客户端持有；加密证书密钥由 KMC 管理，可在加密证书区下载 P12。'
+                : `${issueResultLabel}证书已生成，可点击下载证书；对应私钥由客户端持有。`
+          "
+          :type="showDualClientHint ? 'info' : 'success'"
+          show-icon
+          :closable="false"
+        />
+        <el-alert
+          v-if="issueResult.storageType === 'EMPLOYEE_PFX' || issueResult.encStorageType === 'EMPLOYEE_PFX'"
+          title="续期证书已生成。可在员工证书台账下载新版本 PFX。"
+          type="success"
+          show-icon
+          :closable="false"
+        />
+        <el-alert
+          v-if="issueResult.storageType === 'RA' || issueResult.encStorageType === 'RA'"
+          :title="
+            issueResultType === 'cert_renewal' && renewalRaDownloadStatus === 'success'
+              ? '续期证书保持 RA 私钥托管，PKCS#12 已发起下载。'
+              : `${issueResultLabel}证书使用 RA 私钥托管。`
+          "
+          :type="renewalRaDownloadStatus === 'error' ? 'warning' : 'success'"
+          show-icon
+          :closable="false"
+        />
+        <section class="issue-result-card">
+          <h3>
+            <el-icon><Document /></el-icon>{{ hasEncryptionResult ? '签名证书' : '证书信息' }}
+          </h3>
+          <el-descriptions :column="2" border size="small" class="issue-result-info">
+            <el-descriptions-item label="证书ID">{{ issueResult.certId || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="序列号">{{ issueResult.serialNumber || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="证书主题" :span="2">{{ formatCertificateSubject(issueResult.subject) }}</el-descriptions-item>
+            <el-descriptions-item label="生效时间">{{ parseTime(issuedDates.notBefore) || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="到期时间">{{ parseTime(issuedDates.notAfter) || '-' }}</el-descriptions-item>
+          </el-descriptions>
+          <div class="issue-result-actions">
+            <el-dropdown
+              v-if="issueResult.cert"
+              trigger="click"
+              @command="(format) => downloadResultCertificate(issueResult.certId, issueResult.cert, issueResult.serialNumber || 'ra-cert', format)"
+            >
+              <el-button class="issue-result-primary" type="primary" icon="Download">
+                {{ hasEncryptionResult ? '下载签名证书' : '下载证书' }} <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-for="item in resultDownloadFormats" :key="item.format" :command="item.format">{{
+                    item.label
+                  }}</el-dropdown-item>
+                  <el-dropdown-item v-if="issueResult.certId && !kmcResult" command="pfx" divided>PFX 证书包</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <el-button
+              v-if="issueResult.fileBase64"
+              class="issue-result-p12"
+              type="primary"
+              plain
+              icon="Download"
+              @click="downloadKeyStore(issueResult)"
+              >下载{{ hasEncryptionResult ? '签名证书' : '' }} {{ issueResult.fileName?.endsWith('.jks') ? 'JKS' : 'P12' }}</el-button
+            >
+            <el-button
+              v-else-if="kmcResult && !hasEncryptionResult"
+              class="issue-result-p12"
+              type="primary"
+              plain
+              icon="Download"
+              :loading="kmcP12Loading"
+              @click="downloadKmcResult"
+              >下载 P12</el-button
+            >
+            <el-button class="issue-result-copy" icon="CopyDocument" @click="copyCert(issueResult.cert)">{{
+              hasEncryptionResult ? '复制签名证书' : '复制证书'
+            }}</el-button>
+            <el-button v-if="canSyncIntranet" class="issue-result-sync" icon="DocumentAdd" @click="openIntranetCertLedger(issueResult)"
+              >同步到证书管理</el-button
+            >
+          </div>
+          <IssuedCertificateContent v-model:expanded="signContentExpanded" :certificate="issueResult.cert" />
+        </section>
+        <section v-if="hasEncryptionResult" class="issue-result-card">
+          <h3>
+            <el-icon><Lock /></el-icon>加密证书
+          </h3>
+          <el-descriptions :column="2" border size="small" class="issue-result-info">
+            <el-descriptions-item label="加密证书ID">{{ issueResult.encCertId || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="加密序列号">{{ issueResult.encSerialNumber || '-' }}</el-descriptions-item>
+          </el-descriptions>
+          <div class="issue-result-actions">
+            <el-dropdown
+              v-if="issueResult.encCert"
+              trigger="click"
+              @command="
+                (format) => downloadResultCertificate(issueResult.encCertId, issueResult.encCert, issueResult.encSerialNumber || 'enc-cert', format)
+              "
+            >
+              <el-button class="issue-result-primary" type="primary" icon="Download"
+                >下载加密证书 <el-icon class="el-icon--right"><ArrowDown /></el-icon
+              ></el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-for="item in resultDownloadFormats" :key="item.format" :command="item.format">{{
+                    item.label
+                  }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <el-button
+              v-if="canDownloadEncryptionP12"
+              class="issue-result-p12"
+              type="primary"
+              plain
+              icon="Download"
+              :loading="kmcP12Loading"
+              @click="downloadKmcResult"
+              >下载加密证书 P12</el-button
+            >
+            <el-button
+              v-if="canDownloadEncryptionP12"
+              class="issue-result-key"
+              icon="Download"
+              :loading="encryptionKeyLoading"
+              @click="downloadResultEncryptionKey"
+              >下载加密私钥</el-button
+            >
+            <el-button v-if="issueResult.encCert" class="issue-result-copy" icon="CopyDocument" @click="copyCert(issueResult.encCert)"
+              >复制加密证书</el-button
+            >
+          </div>
+          <IssuedCertificateContent v-if="issueResult.encCert" v-model:expanded="encryptionContentExpanded" :certificate="issueResult.encCert" />
+        </section>
       </div>
       <template #footer>
-        <div class="dialog-footer">
-          <RaIssueNotificationButton v-if="issueResult.certId" :cert-id="issueResult.certId" />
-          <el-button type="primary" @click="issueResultOpen = false">关闭</el-button>
+        <div class="issue-result-footer issue-result-actions">
+          <div class="result-footer-downloads">
+            <el-dropdown v-if="issueResult.certId && issueResult.cert" trigger="click" @command="downloadResultZip">
+              <el-button class="issue-result-primary" type="primary" icon="Download" :loading="resultZipLoading"
+                >ZIP打包下载 <el-icon class="el-icon--right"><ArrowDown /></el-icon
+              ></el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-for="format in resultZipFormats" :key="format" :command="format">{{ format.toUpperCase() }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <el-button v-if="issueResult.certId" class="issue-result-chain" type="primary" plain icon="Download" @click="downloadResultPemChain"
+              >下载证书链</el-button
+            >
+          </div>
+          <RaIssueNotificationButton v-if="issueResult.certId" class="issue-result-copy" :cert-id="issueResult.certId" />
+          <el-button class="issue-result-close" @click="issueResultOpen = false">关闭</el-button>
         </div>
       </template>
     </el-dialog>
@@ -589,13 +689,18 @@ import { useRaListRefreshOnReturn } from '@/hooks/useRaListRefreshOnReturn';
 import { ElMessage, ElMessageBox, FormInstance, FormRules } from 'element-plus';
 import PfxExportDialog from '../components/PfxExportDialog.vue';
 import RaIssueNotificationButton from './RaIssueNotificationButton.vue';
+import IssuedCertificateContent from './IssuedCertificateContent.vue';
 import {
   confirmRaRenewalDistribution,
   executeRaCert,
   downloadRaIssuedChain,
+  downloadRaIssuedPemChain,
+  downloadRaIssuedEncryptionKey,
   downloadRaIssuedPkcs12,
   packageRaIssuedPfx,
   getRaCertIssue,
+  deleteRaIssueApplication,
+  cancelRaIssueOperation,
   issueRaCert,
   pageRaCertIssue,
   RaCertIssue,
@@ -613,6 +718,7 @@ import { isKmcKeyGeneration, kmcIssuedCertificate, rsaKmcKeyRequest, rsaKmcKeySi
 import SKFClient from '@/api/skf/skf_api';
 import auth from '@/plugins/auth';
 import { intranetCertSyncLocation } from '@/utils/raIntranetCertNavigation';
+import { createIssuedZip } from '@/utils/issuedResultZip';
 import { certificateDownloadBlob, issuedCertificateBlob, type IssuedCertificateFormat } from '@/utils/raCertificateDownload';
 
 import { readIssuedCertificateValidity } from '@/utils/raIssuedCertificateValidity';
@@ -637,6 +743,13 @@ const total = ref(0);
 const issueOpen = ref(false);
 const detailOpen = ref(false);
 const issueResultOpen = ref(false);
+const signContentExpanded = ref(false);
+const encryptionContentExpanded = ref(false);
+
+function resetResultContent() {
+  signContentExpanded.value = false;
+  encryptionContentExpanded.value = false;
+}
 const renewalOpen = ref(false);
 const renewalPin = ref('');
 const renewalStep = ref('');
@@ -654,6 +767,10 @@ const issueStep = ref('');
 const current = ref<Partial<RaCertIssue>>({});
 const detail = ref<Partial<RaCertIssue>>({});
 const issueResult = ref<Partial<RaCertIssueResult>>({});
+const hasEncryptionResult = computed(() => issueResult.value.encCertId != null || Boolean(issueResult.value.encCert));
+const showDualClientHint = computed(() =>
+  issueResultType.value !== 'cert_renewal' && hasEncryptionResult.value && issueResult.value.encStorageType === 'KMC'
+);
 const issueResultStorageInfo = computed<any>(() => parseJson(issueResult.value.storageInfo || '{}') || {});
 const issueResultEncStorageInfo = computed<any>(() => parseJson(issueResult.value.encStorageInfo || '{}') || {});
 const dualCertInfo = ref<DualCertIssueInfo | null>(null);
@@ -1154,14 +1271,13 @@ async function submitRenewal() {
       }
     }
     renewalStep.value = '续期证书分发处理完成，正在确认结果...';
-    await confirmRaRenewalDistribution(renewalId, true, '续期证书已完成分发');
+    await confirmRaRenewalDistribution(renewalId, true, '续期证书处理完成');
     renewalOpen.value = false;
     issueResultType.value = 'cert_renewal';
     kmcResult.value = undefined;
     issueResult.value = result;
     issueResultOpen.value = true;
-    const clientDownloaded = downloadRenewedClientCertificates(result);
-    ElMessage.success(clientDownloaded ? '证书续期成功，新证书已开始下载' : '证书续期并分发成功');
+    ElMessage.success('证书续期成功');
     await getList();
   } catch (error: any) {
     renewalStep.value = `续期执行失败：${error?.message || '未知错误'}`;
@@ -1183,18 +1299,6 @@ function renewalTargetName(target: RenewalStorageTarget) {
 function storageLocationText(storageJson?: string) {
   const storage = parseJson(storageJson || '{}') || {};
   return `${storage.application || '-'}/${storage.container || '-'}`;
-}
-
-function downloadRenewedClientCertificates(result: RaCertIssueResult) {
-  const certificates: string[] = [];
-  if (result.storageType === 'CLIENT' && result.cert) certificates.push(result.cert.trim());
-  if (result.encStorageType === 'CLIENT' && result.encCert) certificates.push(result.encCert.trim());
-  if (!certificates.length) return false;
-
-  const serial = result.serialNumber || 'renewed-cert';
-  const suffix = certificates.length > 1 ? 'dual-renewed' : 'renewed';
-  downloadPemContent(`${certificates.join('\n')}\n`, `${serial}_${suffix}`);
-  return true;
 }
 
 async function downloadRenewedRaPkcs12(result: RaCertIssueResult) {
@@ -1230,7 +1334,8 @@ function storageTypeName(storageType?: string) {
     {
       USB_KEY: 'USBKey（写回原容器）',
       RA: 'RA 托管文件',
-      CLIENT: '客户端持有'
+      CLIENT: '客户端持有',
+      EMPLOYEE_PFX: '员工证书 PFX'
     }[String(storageType || '').toUpperCase()] ||
     storageType ||
     '未设置'
@@ -1309,6 +1414,40 @@ async function writeRenewedUsbCert(storageJson: string | undefined, cert: string
   const skf = await getSkfClient();
   await skf.checkPIN(`${storage.provider}/${storage.device}/${storage.application}`, renewalPin.value);
   await skf.importCertificate(storage.provider, storage.device, storage.application, storage.container, isSignCert, cert);
+}
+
+function canCancelOperation(row: RaCertIssue) {
+  return ['cert_renewal', 'cert_update', 'cert_reissue'].includes(row.businessType) && !isReissueRevocationPending(row);
+}
+
+async function handleDelete(row: RaCertIssue) {
+  const newApplication = row.businessType === 'cert_apply';
+  const action = newApplication ? '删除' : '取消';
+  const requestName = newApplication ? '证书申请' : (row.businessTypeName || '证书业务') + '申请';
+  const confirmed = await ElMessageBox.confirm(`确定${action}待签发的${requestName} ${row.businessId} 吗？`, `${action}申请`, {
+    confirmButtonText: newApplication ? '删除' : '确认取消',
+    cancelButtonText: '取消',
+    type: 'warning'
+  }).then(
+    () => true,
+    () => false
+  );
+  if (!confirmed) return;
+  if (newApplication) {
+    await deleteRaIssueApplication(row.businessId);
+  } else {
+    await cancelRaIssueOperation(row.businessType, row.businessId);
+  }
+  ElMessage.success(`申请已${action}`);
+  if (
+    queryParams.pageNum > 1 &&
+    rows.value.length === 1 &&
+    rows.value[0].businessId === row.businessId &&
+    rows.value[0].businessType === row.businessType
+  ) {
+    queryParams.pageNum--;
+  }
+  await getList();
 }
 
 async function handleDetail(row: RaCertIssue) {
@@ -1623,6 +1762,10 @@ function getExtensionLabel(ext: any) {
   return labels[key] || meta.description || meta.oid || '扩展信息';
 }
 
+function defaultSanMode(modes?: string[]) {
+  return modes?.find((mode) => mode.toLowerCase() === 'dnsname') ?? modes?.[0] ?? 'DNSName';
+}
+
 function buildIssueExtensionItems(extensions: any[]) {
   return (extensions || [])
     .filter((ext: any) => ext?.inRequest === 'required' || ext?.inRequest === 'optional' || (ext?.required && ext?.subjectAltName))
@@ -1640,7 +1783,7 @@ function buildIssueExtensionItems(extensions: any[]) {
           critical: !!ext.critical,
           required: ext.inRequest === 'required' || !!ext.required,
           modes,
-          names: [{ type: modes[0], value: '' }]
+          names: [{ type: defaultSanMode(modes), value: '' }]
         };
       }
       if (key === 'keyusage') {
@@ -1744,7 +1887,7 @@ function getSanPlaceholder(mode: string) {
 function addSanName(extIndex: number) {
   const ext = issueForm.extensionItems[extIndex];
   if (!ext) return;
-  ext.names.push({ type: ext.modes?.[0] || 'DNSName', value: '' });
+  ext.names.push({ type: defaultSanMode(ext.modes), value: '' });
 }
 
 function removeSanName(extIndex: number, nameIndex: number) {
@@ -1985,11 +2128,15 @@ const resultDownloadFormats: { format: IssuedCertificateFormat; label: string }[
 
 const pfxOpen = ref(false);
 const kmcResult = ref<{ id: number | string; serial: string }>();
+const canDownloadEncryptionP12 = computed(() =>
+  issueResult.value.encCertId != null && kmcResult.value?.id === issueResult.value.encCertId
+);
 const kmcP12Loading = ref(false);
 async function downloadKmcResult() {
   const cert = kmcResult.value;
   if (!cert || kmcP12Loading.value) return;
-  const password = await ElMessageBox.prompt('请设置 P12 文件密码', '下载 P12', {
+  const title = canDownloadEncryptionP12.value ? '下载加密证书 P12' : '下载 P12';
+  const password = await ElMessageBox.prompt('请设置 P12 文件密码', title, {
     inputType: 'password', inputValidator: value => Boolean(value?.trim()) || '请输入文件密码'
   }).then(result => result.value, () => undefined);
   if (!password || kmcResult.value !== cert) return;
@@ -2040,14 +2187,58 @@ function openIntranetCertLedger(result: Partial<RaCertIssueResult>) {
   router.push(location);
 }
 
-function downloadCertPem(certPem?: string, fileName?: string) {
-  if (!certPem) return;
-  downloadPemContent(certPem, fileName || 'cert');
+const resultZipFormats = ['pem', 'cer', 'der', 'crt'] as const;
+const resultZipLoading = ref(false);
+const encryptionKeyLoading = ref(false);
+
+async function resultEncryptionKey(certId: string | number) {
+  return certificateDownloadBlob(await downloadRaIssuedEncryptionKey(certId), 'application/x-pem-file', 'RA_CERT_DOWNLOAD_');
 }
 
-function downloadPemContent(content: string, fileName: string) {
-  const blob = new Blob([content], { type: 'application/x-pem-file;charset=utf-8' });
-  saveResultDownload(blob, `${fileName}.pem`);
+async function downloadResultEncryptionKey() {
+  const id = issueResult.value.encCertId;
+  if (id == null || encryptionKeyLoading.value) return;
+  encryptionKeyLoading.value = true;
+  try {
+    saveResultDownload(await resultEncryptionKey(id), 'enc.key');
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '加密私钥下载失败');
+  } finally {
+    encryptionKeyLoading.value = false;
+  }
+}
+
+async function resultPemChain(certId: string | number) {
+  return certificateDownloadBlob(await downloadRaIssuedPemChain(certId), 'application/x-pem-file', 'RA_CERT_DOWNLOAD_');
+}
+
+async function downloadResultPemChain() {
+  const id = issueResult.value.certId;
+  if (id == null) return;
+  try {
+    saveResultDownload(await resultPemChain(id), 'certificate-chain.pem');
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '证书链下载失败');
+  }
+}
+
+async function downloadResultZip(format: typeof resultZipFormats[number]) {
+  const { certId, cert, encCertId, encCert, serialNumber } = issueResult.value;
+  if (certId == null || !cert || resultZipLoading.value) return;
+  resultZipLoading.value = true;
+  try {
+    const files: Record<string, Blob> = {
+      'chain.pem': await resultPemChain(certId),
+      [`sign.${format}`]: await issuedCertificateBlob(cert, format)
+    };
+    if (encCert) files[`enc.${format}`] = await issuedCertificateBlob(encCert, format);
+    if (encCertId != null) files['enc.key'] = await resultEncryptionKey(encCertId);
+    saveResultDownload(await createIssuedZip(files), `${serialNumber || 'ra-cert'}.zip`);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : 'ZIP 打包下载失败');
+  } finally {
+    resultZipLoading.value = false;
+  }
 }
 
 function saveResultDownload(blob: Blob, fileName: string) {
@@ -2084,6 +2275,193 @@ useRaListRefreshOnReturn(getList);
 </script>
 
 <style scoped lang="scss">
+:global(.issue-result-dialog) {
+  --issue-result-padding: 20px;
+  --issue-result-card-padding: 14px;
+  --el-dialog-padding-primary: 0px;
+  display: flex;
+  flex-direction: column;
+  max-height: 90dvh;
+  margin-bottom: 0;
+}
+
+:global(.issue-result-dialog .el-dialog__header) {
+  padding: 16px var(--issue-result-padding);
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+:global(.issue-result-dialog .el-dialog__body) {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+:global(.issue-result-dialog .el-dialog__footer) {
+  padding: 12px var(--issue-result-padding);
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.issue-result-body {
+  display: grid;
+  gap: 16px;
+  padding: var(--issue-result-padding);
+  min-width: 0;
+}
+
+.issue-result-hint {
+  --el-alert-bg-color: #f0f7ff;
+  --el-color-info: #409eff;
+  --el-alert-border-radius-base: 4px;
+  color: var(--el-text-color-regular);
+  :deep(.el-alert__icon) {
+    color: var(--el-color-info);
+  }
+}
+
+.issue-result-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: var(--issue-result-card-padding);
+  border: 1px solid #e1e6ed;
+  border-radius: 6px;
+
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--el-text-color-primary);
+  }
+
+  h3 .el-icon {
+    color: var(--el-color-primary);
+  }
+}
+
+.issue-result-info {
+  :deep(.el-descriptions__table) {
+    table-layout: fixed;
+  }
+
+  :deep(.el-descriptions__label) {
+    width: 112px;
+    background: var(--el-fill-color-light);
+    color: var(--el-text-color-regular);
+  }
+
+  :deep(.el-descriptions__content) {
+    overflow-wrap: anywhere;
+  }
+}
+
+.issue-result-storage .issue-result-info {
+  margin-top: 8px;
+}
+
+.issue-result-actions,
+.result-footer-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.issue-result-actions :deep(.el-button) {
+  min-height: 32px;
+  margin: 0;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.issue-result-actions :deep(.el-button .el-icon) {
+  font-size: 14px;
+}
+
+.issue-result-actions :deep(.el-button [class*='el-icon'] + span) {
+  margin-left: 6px;
+}
+
+.issue-result-actions .issue-result-primary {
+  width: 156px;
+}
+
+.issue-result-p12 {
+  min-width: 148px;
+}
+
+.issue-result-copy,
+.issue-result-sync,
+.issue-result-key,
+.issue-result-close {
+  --el-button-hover-bg-color: var(--issue-button-hover-bg);
+  --el-button-hover-text-color: var(--el-text-color-primary);
+  --el-button-hover-border-color: var(--issue-button-hover-border);
+  --el-button-active-bg-color: var(--issue-button-hover-bg);
+  --el-button-active-text-color: var(--el-text-color-primary);
+  --el-button-active-border-color: var(--issue-button-hover-border);
+}
+
+.issue-result-copy {
+  min-width: 128px;
+  --el-button-bg-color: #f0f5fb;
+  --el-button-text-color: #47698f;
+  --el-button-border-color: #d5e2f0;
+  --issue-button-hover-bg: #e1ecf8;
+  --issue-button-hover-border: #aebfd4;
+}
+
+.issue-result-sync {
+  min-width: 136px;
+  --el-button-bg-color: #edf6fa;
+  --el-button-text-color: #386b83;
+  --el-button-border-color: #cde3ee;
+  --issue-button-hover-bg: #deedf4;
+  --issue-button-hover-border: #afccd9;
+}
+
+.issue-result-key {
+  min-width: 128px;
+  --el-button-bg-color: #eef2f8;
+  --el-button-text-color: #4d6383;
+  --el-button-border-color: #d5dfed;
+  --issue-button-hover-bg: #e0e8f3;
+  --issue-button-hover-border: #b2c2d8;
+}
+
+.issue-result-chain {
+  min-width: 128px;
+}
+
+.issue-result-footer {
+  justify-content: flex-end;
+}
+
+.result-footer-downloads {
+  padding-inline-start: calc(var(--issue-result-card-padding) + 1px);
+  margin-inline-end: auto;
+}
+
+.issue-result-close {
+  min-width: 76px;
+  --el-button-bg-color: #f5f7fa;
+  --issue-button-hover-bg: #e9edf3;
+  --issue-button-hover-border: #c0c4cc;
+}
+
+@media (max-width: 520px) {
+  :global(.issue-result-dialog) {
+    --issue-result-padding: 12px;
+    --issue-result-card-padding: 10px;
+  }
+
+  .issue-result-info :deep(.el-descriptions__label) {
+    width: 66px;
+  }
+}
+
 .ra-cert-issue-page {
   display: flex;
   flex-direction: column;
@@ -2425,33 +2803,6 @@ useRaListRefreshOnReturn(getList);
     gap: 8px;
   }
 
-  .result-section {
-    margin-bottom: 12px;
-  }
-
-  .result-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 10px;
-    margin-bottom: 12px;
-  }
-
-  .encryption-result {
-    margin-top: 18px;
-  }
-
-  .encryption-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin: 10px 0;
-  }
-
-  .cert-result-textarea {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  }
-
   .renewal-storage-heading {
     display: flex;
     align-items: center;
@@ -2496,10 +2847,6 @@ useRaListRefreshOnReturn(getList);
   .renewal-ra-target {
     border-color: var(--el-color-success-light-7);
     background: var(--el-color-success-light-9);
-  }
-
-  .renewal-result-storage {
-    margin-top: 16px;
   }
 
   @media (max-width: 1200px) {
@@ -2560,11 +2907,6 @@ useRaListRefreshOnReturn(getList);
 
     .list-toolbar {
       align-items: flex-start;
-    }
-
-    .result-actions,
-    .encryption-actions {
-      justify-content: flex-start;
     }
 
     :global(.cert-issue-dialog .el-dialog__body) {

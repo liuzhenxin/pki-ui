@@ -10,7 +10,9 @@
       :pager-count="pagerCount"
       :total="normalizedTotal"
       @change="handlePaginationChange"
-    />
+    >
+      <slot />
+    </el-pagination>
   </div>
 </template>
 

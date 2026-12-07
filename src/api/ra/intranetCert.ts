@@ -38,6 +38,7 @@ export interface IntranetCert {
   certStatus?: IntranetCertStatus;
   certStatusName?: string;
   applicantEmployeeId?: string | number;
+  applicantAutoPrefilled?: boolean | null;
   applicantIdentityKey?: string;
   applicantName?: string;
   applicantAccount?: string;
@@ -134,6 +135,14 @@ export function prefillIntranetCert(params: { sourceCertId?: string | number; se
     method: 'get',
     params
   }) as any;
+}
+
+export function matchIntranetCertSerial(serialNumber: string, sourceCertId?: string | number): Promise<Result<IntranetCertPrefill>> {
+  return request({
+    url: '/ra/v1/intranet-certs/serial-match',
+    method: 'get',
+    params: { serialNumber, sourceCertId }
+  });
 }
 
 export function saveIntranetCert(data: Partial<IntranetCert>): Promise<Result<IntranetCert>> {

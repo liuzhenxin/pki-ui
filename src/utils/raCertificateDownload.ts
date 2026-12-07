@@ -58,7 +58,7 @@ export async function issuedCertificateBlob(pem: string, format: IssuedCertifica
   const [leaf] = certificateBlocks(pem);
   if (!leaf) throw new Error('签发结果未返回有效的证书内容');
   const der = base64Bytes(leaf);
-  if (format === 'cer' || format === 'der') return new Blob([der], { type: 'application/pkix-cert' });
+  if (format === 'der') return new Blob([der], { type: 'application/pkix-cert' });
   if (format !== 'p7b') return new Blob([certificatePem(leaf)], { type: 'application/x-pem-file' });
 
   const certs = [...new Set([leaf, ...certificateBlocks(chain || '')])].map(certificatePem);

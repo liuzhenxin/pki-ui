@@ -4,8 +4,14 @@
     :class="{ collapse: collapse }"
     :style="{ backgroundColor: sideTheme === 'theme-dark' ? variables.menuBackground : variables.menuLightBackground }"
   >
-    <transition :enter-active-class="proxy?.animate.logoAnimate.enter" mode="out-in">
-      <router-link v-if="collapse" key="collapse" class="sidebar-logo-link" to="/">
+    <transition :enter-active-class="proxy?.animate?.logoAnimate?.enter" mode="out-in">
+      <div v-if="portalTitle" key="portal" class="sidebar-logo-link portal-logo-link">
+        <span class="sidebar-logo">RA</span>
+        <h1 v-if="!collapse" class="sidebar-title" :style="{ color: sideTheme === 'theme-dark' ? variables.logoTitleColor : variables.logoLightTitleColor }">
+          {{ portalTitle }}
+        </h1>
+      </div>
+      <router-link v-else-if="collapse" key="collapse" class="sidebar-logo-link" to="/">
         <span class="sidebar-logo">{{ logoText }}</span>
       </router-link>
       <router-link v-else key="expand" class="sidebar-logo-link" to="/">
@@ -27,11 +33,13 @@ import { getTenant } from '@/api/system/tenant';
 import { useRoute } from 'vue-router';
 const { proxy } = getCurrentInstance() as ComponentInternalInstance;
 
-defineProps({
+const props = defineProps({
   collapse: {
     type: Boolean,
     required: true
-  }
+  },
+  portalTitle: String,
+  portalSideTheme: String
 });
 
 const title = ref(import.meta.env.VITE_APP_LOGO_TITLE);
@@ -40,7 +48,7 @@ const logoText = ref('CA');
 const settingsStore = useSettingsStore();
 const userStore = useUserStore();
 const route = useRoute();
-const sideTheme = computed(() => settingsStore.sideTheme);
+const sideTheme = computed(() => props.portalSideTheme ?? settingsStore.sideTheme);
 
 function syncLogoText(tenantId?: string | number | null) {
   const idStr = String(tenantId || '');
@@ -70,6 +78,7 @@ function syncLogoText(tenantId?: string | number | null) {
 }
 
 onMounted(() => {
+  if (props.portalTitle) return;
   const tenantId = userStore.tenantId || localStorage.getItem('tenantId');
   syncLogoText(tenantId);
   if (String(tenantId) === '7' || String(import.meta.env.VITE_APP_TENANT_IDS) === '7') {
@@ -176,6 +185,10 @@ onMounted(() => {
         sans-serif;
       vertical-align: middle;
     }
+  }
+
+  & .portal-logo-link .sidebar-title {
+    white-space: nowrap;
   }
 
   &.collapse {

@@ -71,6 +71,9 @@
           <el-tooltip v-if="Number(row.status) === 0" content="转办" placement="top">
             <el-button v-hasPermi="['ra:admin']" link type="primary" icon="Switch" @click="openTransfer(row)" />
           </el-tooltip>
+          <el-tooltip v-if="[0, 1, 2].includes(Number(row.status))" content="删除申请" placement="top">
+            <el-button link type="danger" icon="Delete" aria-label="删除申请" @click="handleDelete(row)" />
+          </el-tooltip>
         </template>
       </el-table-column>
     </el-table>
@@ -312,7 +315,17 @@
 
 <script setup name="RaApply" lang="ts">
 import { useRaListRefreshOnReturn } from '@/hooks/useRaListRefreshOnReturn';
-import { pageRaApply, getRaApply, saveRaApply, transferRaApplyDepartment, listUnresolvedApplyDepartments, resolveRaApplyDepartment, RaApplyForm, RaApplyVO } from '@/api/ra/apply';
+import {
+  pageRaApply,
+  getRaApply,
+  deleteRaApply,
+  saveRaApply,
+  transferRaApplyDepartment,
+  listUnresolvedApplyDepartments,
+  resolveRaApplyDepartment,
+  RaApplyForm,
+  RaApplyVO
+} from '@/api/ra/apply';
 import type { RaApplicantUserInfo } from '@/api/ra/user';
 import { getEmployeeDirectoryDetails, getFawvwEmployee, getFawvwEmployeeApplicant, pageEmployeeDirectory, type EmployeeDirectoryRow, type FawvwEmployee } from '@/api/ra/employee';
 import auth from '@/plugins/auth';
@@ -322,9 +335,9 @@ import { isFawvwEmployeeSourceActive } from '@/utils/fawvwEmployeeStatus';
 import { useRoute } from 'vue-router';
 import { listDeptSelectTree } from '@/api/ra/dept';
 import { RaDeptTreeOption } from '@/api/ra/dept/types';
-import { listMyUserCertScopeOptions, RaUserCertScopeDualPair, RaUserCertScopeProfile, RaUserCertScopeRoot } from '@/api/ra/userCertScope';
+import { listMyUserCertScopeOptions, resolveMyDefaultTemplate, RaUserCertScopeDualPair, RaUserCertScopeProfile, RaUserCertScopeRoot } from '@/api/ra/userCertScope';
 import { parseJson } from '@/utils/json';
-import { FormInstance, FormRules } from 'element-plus';
+import { ElMessageBox, FormInstance, FormRules } from 'element-plus';
 
 const { proxy } = getCurrentInstance() as ComponentInternalInstance;
 const route = useRoute();
@@ -497,22 +510,24 @@ function defaultsCacheKey() {
   return userStore.userId ? `ra.apply.defaults:${userStore.tenantId}:${userStore.userId}` : undefined;
 }
 
-function readApplyDefaults(): ApplyDefaults {
+async function readApplyDefaults(): Promise<ApplyDefaults> {
   const key = defaultsCacheKey();
   if (!key) return {};
   try {
     const saved = cache.local.getJSON(key);
     const root = rootOptions.value.find((item) => saved?.rootId === String(item.id));
     if (!root) return {};
-    const option = defaultTemplates(root).find((item) => item.key === saved?.templateKey);
-    return { rootId: String(root.id), templateKey: option?.key };
+    const rootId = String(root.id);
+    if (typeof saved?.templateKey !== 'string' || !saved.templateKey) return { rootId };
+    const resolved = await resolveMyDefaultTemplate(rootId, saved.templateKey).catch(() => undefined);
+    return { rootId, templateKey: defaultTemplates(root).find((item) => item.key === resolved?.data)?.key };
   } catch {
     return {};
   }
 }
 
-function openDefaultSettings() {
-  const saved = readApplyDefaults();
+async function openDefaultSettings() {
+  const saved = await readApplyDefaults();
   defaultDraft.rootId = saved.rootId;
   defaultDraft.templateKey = saved.templateKey;
   defaultSettingsOpen.value = true;
@@ -536,9 +551,9 @@ function saveDefaultSettings() {
   }
 }
 
-function applySavedDefaults() {
-  const saved = readApplyDefaults();
-  if (!saved.rootId) return;
+async function applySavedDefaults(isCurrent: () => boolean) {
+  const saved = await readApplyDefaults();
+  if (!isCurrent() || !saved.rootId) return;
   form.rootId = saved.rootId;
   handleRootChange(saved.rootId);
   const option = defaultTemplates(selectedRoot.value).find((item) => item.key === saved.templateKey);
@@ -658,8 +673,8 @@ async function handleAdd() {
   resetForm();
   await Promise.all([loadDeptOptions(), loadRootOptions()]);
   if (entryPath !== route.fullPath) return;
-  applySavedDefaults();
-  open.value = true;
+  await applySavedDefaults(() => entryPath === route.fullPath);
+  if (entryPath === route.fullPath) open.value = true;
 }
 
 function handleUserCategoryChange() {
@@ -902,6 +917,24 @@ function submitForm() {
   });
 }
 
+async function handleDelete(row: RaApplyVO) {
+  const confirmed = await ElMessageBox.confirm(`确定删除证书申请 ${row.id} 吗？`, '删除申请', {
+    confirmButtonText: '删除',
+    cancelButtonText: '取消',
+    type: 'warning'
+  }).then(
+    () => true,
+    () => false
+  );
+  if (!confirmed) return;
+  await deleteRaApply(row.id);
+  proxy?.$modal.msgSuccess('申请已删除');
+  if (queryParams.pageNum > 1 && applyList.value.length === 1 && applyList.value[0].id === row.id) {
+    queryParams.pageNum--;
+  }
+  await getList();
+}
+
 async function handleDetail(row: RaApplyVO) {
   const res = await getRaApply(row.id);
   detail.value = res.data || row;
@@ -962,18 +995,17 @@ function rootLabel(root: RaUserCertScopeRoot) {
   return root.algorithm ? `${root.name}（${root.algorithm}）` : root.name;
 }
 
-function dualPairLabel(pair: RaUserCertScopeDualPair) {
-  if (pair.pairName) {
-    return pair.pairName;
-  }
-  return `签名：${pair.signProfileName} / 加密：${pair.encryptProfileName}`;
+function dualPairLabel(pair: Pick<RaApplyVO, 'pairDisplayName' | 'signProfileName' | 'encryptProfileName'>) {
+  return pair.pairDisplayName?.trim() || `签名：${pair.signProfileName || '-'} / 加密：${pair.encryptProfileName || '-'}`;
 }
 
 function profileText(row: Partial<RaApplyVO>) {
   if (row.certMode === 'dual') {
-    const signName = row.signProfileName || row.profileName || '-';
-    const encryptName = row.encryptProfileName || '-';
-    return `签名：${signName} / 加密：${encryptName}`;
+    return dualPairLabel({
+      pairDisplayName: row.pairDisplayName,
+      signProfileName: row.signProfileName || row.profileName,
+      encryptProfileName: row.encryptProfileName
+    });
   }
   return row.profileName || '-';
 }
@@ -1042,8 +1074,8 @@ watch(() => route.fullPath, async (entryPath, _, onCleanup) => {
     await Promise.all([loadDeptOptions(), loadRootOptions()]);
     if (!isCurrent()) return;
     selectPickerUser(selectedApplicant, selectedName);
-    applySavedDefaults();
-    open.value = true;
+    await applySavedDefaults(isCurrent);
+    if (isCurrent()) open.value = true;
   } catch {
     if (isCurrent()) proxy?.$modal.msgError('无法加载员工申请资格');
   }

@@ -1,4 +1,5 @@
 <template>
+  <el-config-provider :size="portalReady ? layout.size : 'default'">
   <div class="public-cert-self">
     <div v-if="!portalReady" class="portal-login-shell">
       <section class="portal-login-brand" aria-label="平台介绍">
@@ -38,133 +39,151 @@
       </section>
     </div>
 
-    <ManagementFrame v-else class="portal-workspace" :class="{ hideSidebar: !portalSidebarVisible, openSidebar: portalSidebarVisible }" :sidebar-hidden="compactLedger" :has-tags-view="true">
+    <ManagementFrame v-else class="portal-workspace" :class="{ hideSidebar: !portalSidebarVisible, openSidebar: portalSidebarVisible, 'portal-fixed-header': layout.fixedHeader }"
+      :style="portalThemeStyle" :sidebar-hidden="compactLedger" :has-tags-view="layout.tagsView">
       <template #navigation>
-        <aside v-if="!compactLedger" class="sidebar-container portal-sidebar">
-          <div class="portal-brand"><span class="portal-logo">RA</span><h1 v-if="portalSidebarVisible">证书统一管理</h1></div>
-          <el-menu v-if="access.granted" :default-active="portalSection" :collapse="!portalSidebarVisible" class="portal-menu" aria-label="证书统一管理菜单" @select="changePortalSection">
+        <div v-if="!compactLedger" class="sidebar-container portal-sidebar" :style="{ backgroundColor: layout.darkSidebar ? variables.menuBackground : variables.menuLightBackground }">
+          <SidebarLogo v-if="layout.sidebarLogo" :collapse="!portalSidebarVisible" portal-title="证书统一管理"
+            :portal-side-theme="layout.darkSidebar ? 'theme-dark' : 'theme-light'" />
+          <el-menu v-if="access.granted" :default-active="portalSection" :collapse="!portalSidebarVisible" class="portal-menu" :class="{ 'theme-dark': layout.darkSidebar }" :text-color="layout.darkSidebar ? variables.menuColor : undefined" aria-label="证书统一管理菜单" @select="changePortalSection">
             <el-menu-item index="records"><el-icon><Document /></el-icon><span>录入信息</span></el-menu-item>
             <el-menu-item index="todo"><el-icon><List /></el-icon><span>待办详情</span></el-menu-item>
           </el-menu>
-        </aside>
+        </div>
       </template>
       <template #header>
-        <header class="portal-navbar">
-          <el-button text class="portal-menu-toggle" aria-label="切换菜单" :icon="Menu" @click="compactLedger ? (portalMobileMenuOpen = true) : (portalSidebarVisible = !portalSidebarVisible)" />
+        <div class="portal-header">
+        <header class="portal-navbar navbar">
+          <Hamburger
+            class="portal-menu-toggle"
+            role="button"
+            tabindex="0"
+            aria-label="切换菜单"
+            :is-active="portalSidebarVisible && !compactLedger"
+            @toggle-click="togglePortalSidebar"
+            @keydown.enter.prevent="togglePortalSidebar"
+            @keydown.space.prevent="togglePortalSidebar"
+          />
           <h1 v-if="compactLedger" class="portal-mobile-title">证书统一管理</h1>
           <el-breadcrumb v-if="access.granted" separator="/" aria-label="当前位置">
-            <el-breadcrumb-item>证书统一管理</el-breadcrumb-item>
+            <el-breadcrumb-item v-if="!compactLedger">证书统一管理</el-breadcrumb-item>
             <el-breadcrumb-item>{{ sectionTitle }}</el-breadcrumb-item>
           </el-breadcrumb>
-          <el-dropdown trigger="click" @command="handleAccountCommand">
+          <div class="portal-header-tools">
+            <SearchMenu v-if="access.granted" ref="portalSearch" :local-items="portalSearchItems" @select-local="changePortalSection" />
+            <el-tooltip v-if="access.granted" content="搜索" effect="dark" placement="bottom">
+              <button class="portal-toolbar-button" type="button" aria-label="搜索自助菜单" @click="portalSearch?.openSearch()">
+                <svg-icon class-name="search-icon" icon-class="search" />
+              </button>
+            </el-tooltip>
+            <el-tooltip content="布局大小" effect="dark" placement="bottom">
+              <SizeSelect v-model="layout.size" class="portal-toolbar-size" />
+            </el-tooltip>
+            <el-dropdown trigger="click" @command="handleAccountCommand">
             <el-button text class="portal-account" aria-label="账户菜单" :title="access.domainAccount || undefined">
-              <span class="portal-avatar"><el-icon><User /></el-icon></span>
-              <span class="portal-account-text">
-                <span class="portal-account-name">{{ access.employeeName || access.domainAccount || '员工账号' }}</span>
-                <span v-if="access.employeeName && access.domainAccount && access.employeeName !== access.domainAccount" class="portal-account-id">
-                  {{ access.domainAccount }}
-                </span>
-              </span>
-              <el-icon><ArrowDown /></el-icon>
+              <img :src="defaultAvatar" class="portal-user-avatar" alt="" />
+              <el-icon><CaretBottom /></el-icon>
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
+                <li class="portal-account-label">{{ access.employeeName || access.domainAccount || '员工账号' }}</li>
                 <el-dropdown-item :icon="Setting" command="layout">布局设置</el-dropdown-item>
                 <el-dropdown-item :icon="SwitchButton" command="logout">退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
-          </el-dropdown>
+            </el-dropdown>
+          </div>
         </header>
-        <nav v-if="access.granted" class="portal-tabs" aria-label="当前页面">
-          <span class="portal-tab is-active">{{ sectionTitle }}</span>
+        <nav v-if="access.granted && layout.tagsView && openedTabs.length" class="portal-tabs" aria-label="已打开页面">
+          <div v-for="item in openedTabs" :key="item.id" class="portal-tab" :class="{ 'is-active': portalSection === item.id }">
+            <button type="button" class="portal-tab-name" @click="changePortalSection(item.id)">{{ item.label }}</button>
+            <button type="button" class="portal-tab-close" :aria-label="'关闭' + item.label" @click="closePortalTab(item.id)"><el-icon><Close /></el-icon></button>
+          </div>
         </nav>
+        </div>
       </template>
 
-        <main class="portal-content">
+        <main class="app-container portal-content">
           <el-alert v-if="!access.granted" title="当前员工未开通证书录入权限，请联系证书管理员授权。" type="warning" show-icon :closable="false" />
-          <template v-else>
-            <div class="portal-heading">
-              <div class="portal-heading-title">
-                <span class="portal-heading-icon"><el-icon><component :is="portalSection === 'todo' ? List : Document" /></el-icon></span>
-                <h2>{{ portalSection === 'todo' ? '待办详情' : '证书录入' }}</h2>
+          <template v-else-if="openedTabs.length">
+            <section :aria-label="sectionTitle">
+              <div class="query-panel">
+                <el-form :model="queryParams" inline label-width="72px" class="query-form" @submit.prevent="handleQuery">
+                  <el-form-item label="域名" prop="domainName">
+                    <el-input v-model="queryParams.domainName" clearable placeholder="请输入域名" />
+                  </el-form-item>
+                  <el-form-item v-if="portalSection === 'todo'" label="审核结果">
+                    <el-select v-model="queryParams.approvalStatus" clearable placeholder="全部">
+                      <el-option label="审核中" value="PENDING" />
+                      <el-option label="已驳回" value="REJECTED" />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item v-else label="证书状态">
+                    <el-select v-model="queryParams.certStatus" clearable placeholder="全部">
+                      <el-option label="正常" value="NORMAL" />
+                      <el-option label="30天内过期" value="EXPIRING" />
+                      <el-option label="已过期" value="EXPIRED" />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item class="query-actions">
+                    <el-button type="primary" icon="Search" native-type="submit">查询</el-button>
+                    <el-button icon="RefreshLeft" @click="resetQuery">重置</el-button>
+                  </el-form-item>
+                </el-form>
               </div>
-            <el-button
-              v-if="portalSection === 'records'"
-              type="primary"
-              icon="Plus"
-              class="portal-primary-action"
-              :disabled="saving"
-              @click="openCreate"
-              >新增录入</el-button
-            >
-            </div>
-            <section class="portal-ledger" :aria-label="sectionTitle">
-              <div class="portal-ledger-heading">
-                <h3>{{ portalSection === 'todo' ? '待处理记录' : '录入记录' }}</h3>
-                <el-tag class="portal-count" type="info" effect="plain" round>共 {{ total }} 条</el-tag>
-              </div>
-              <el-form :model="queryParams" label-position="top" class="portal-query" @submit.prevent="handleQuery">
-                <el-form-item label="域名" prop="domainName">
-                  <el-input v-model="queryParams.domainName" clearable placeholder="请输入域名" />
-                </el-form-item>
-                <el-form-item v-if="portalSection === 'todo'" label="审核结果">
-                  <el-select v-model="queryParams.approvalStatus" clearable placeholder="全部">
-                    <el-option label="审核中" value="PENDING" />
-                    <el-option label="已驳回" value="REJECTED" />
-                  </el-select>
-                </el-form-item>
-                <el-form-item v-else label="证书状态">
-                  <el-select v-model="queryParams.certStatus" clearable placeholder="全部">
-                    <el-option label="正常" value="NORMAL" />
-                    <el-option label="30天内过期" value="EXPIRING" />
-                    <el-option label="已过期" value="EXPIRED" />
-                  </el-select>
-                </el-form-item>
-                <div class="portal-query-actions">
-                  <el-button type="primary" plain icon="Search" native-type="submit">搜索</el-button>
-                  <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+              <div class="list-toolbar">
+                <div class="list-heading">
+                  <h2 class="list-title">{{ portalSection === 'todo' ? '待处理记录' : '录入记录' }}</h2>
+                  <el-tag class="portal-count" type="info" effect="plain" round>{{ total }}</el-tag>
                 </div>
-              </el-form>
-              <el-table v-loading="loading" :data="rows" class="portal-record-table" :empty-text="portalSection === 'todo' ? '暂无待办记录' : '暂无证书记录'">
-                <el-table-column label="域名" prop="domainName" width="140" show-overflow-tooltip />
-                <el-table-column label="审核结果" width="105">
+                <el-button v-if="portalSection === 'records'" type="primary" icon="Plus" :disabled="saving" @click="openCreate">
+                  新增录入
+                </el-button>
+              </div>
+              <el-table v-loading="loading" :data="rows" border stripe class="cert-table" :empty-text="portalSection === 'todo' ? '暂无待办记录' : '暂无证书记录'">
+                <el-table-column label="域名" prop="domainName" min-width="150" show-overflow-tooltip />
+                <el-table-column label="审核结果" min-width="105">
                   <template #default="{ row }"><el-tag :type="approvalType(row.approvalStatus)" effect="light">{{ row.approvalStatus === 'PENDING' ? '审核中' : approvalLabel(row) }}</el-tag></template>
                 </el-table-column>
-                <el-table-column label="证书类型" prop="certTypeName" width="105" />
-                <el-table-column label="证书状态" width="116">
+                <el-table-column label="证书类型" prop="certTypeName" min-width="105" />
+                <el-table-column label="证书维护人" min-width="120" show-overflow-tooltip>
+                  <template #default="{ row }">{{ row.businessOwnerName || row.maintainerName || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="科室" prop="departmentName" min-width="145" show-overflow-tooltip />
+                <el-table-column label="证书状态" min-width="116">
                   <template #default="{ row }"><el-tag :type="businessCertificateValidity(row.notAfter, 365).type" effect="light">{{ businessCertificateValidity(row.notAfter, 365).text }}</el-tag></template>
                 </el-table-column>
-                <el-table-column label="到期时间" width="165">
+                <el-table-column label="到期时间" min-width="165">
                   <template #default="{ row }">{{ formatDateTime(row.notAfter) }}</template>
                 </el-table-column>
                 <el-table-column label="操作" :width="compactLedger ? 94 : 120" align="center" fixed="right">
                   <template #default="{ row }">
-                    <div class="portal-row-actions">
-                      <el-tooltip content="详情" placement="top">
-                        <el-button link type="primary" icon="View" aria-label="详情" @click="openDetail(row)" />
-                      </el-tooltip>
-                      <el-tooltip v-if="row.approvalStatus !== 'PENDING'" content="修改" placement="top">
-                        <el-button link type="primary" icon="Edit" aria-label="修改" @click="openEdit(row)" />
-                      </el-tooltip>
-                    </div>
+                    <CertRowAction label="详情" icon="View" @click="openDetail(row)" />
+                    <CertRowAction v-if="row.approvalStatus !== 'PENDING'" label="修改" icon="Edit" @click="openEdit(row)" />
                   </template>
                 </el-table-column>
               </el-table>
-              <div v-if="total > 0" class="portal-ledger-footer">
-                <pagination v-model:page="queryParams.pageNum" v-model:limit="queryParams.pageSize" :total="total" :auto-scroll="false" @pagination="loadList" />
-              </div>
+              <pagination v-show="total > 0" v-model:page="queryParams.pageNum" v-model:limit="queryParams.pageSize" :total="total" :auto-scroll="false" @pagination="loadList" />
             </section>
           </template>
         </main>
     </ManagementFrame>
 
-    <el-drawer v-model="portalLayoutOpen" title="布局设置" size="min(360px, 92vw)" append-to-body>
+    <el-drawer v-model="portalLayoutOpen" title="布局设置" size="min(300px, 92vw)" append-to-body>
       <el-form label-position="left">
+        <el-form-item label="主题色"><el-color-picker v-model="layout.theme" :predefine="['#409EFF', '#1890FF', '#13C2C2', '#52C41A', '#722ED1']" /></el-form-item>
+        <el-form-item label="深色侧边栏"><el-switch v-model="layout.darkSidebar" /></el-form-item>
         <el-form-item label="显示侧栏"><el-switch v-model="portalSidebarVisible" :disabled="compactLedger" aria-label="显示侧栏" /></el-form-item>
+        <el-form-item label="显示侧栏标识"><el-switch v-model="layout.sidebarLogo" /></el-form-item>
+        <el-form-item label="显示页签"><el-switch v-model="layout.tagsView" /></el-form-item>
+        <el-form-item label="固定头部"><el-switch v-model="layout.fixedHeader" /></el-form-item>
+        <el-form-item label="布局大小">
+          <el-select v-model="layout.size"><el-option v-for="item in layoutSizes" :key="item.value" :label="item.label" :value="item.value" /></el-select>
+        </el-form-item>
       </el-form>
     </el-drawer>
     <el-drawer v-model="portalMobileMenuOpen" title="证书统一管理" direction="ltr" size="min(260px, 80vw)" append-to-body>
-      <el-menu :default-active="portalSection" aria-label="移动端菜单" @select="changePortalSectionFromMobile">
+      <el-menu :default-active="portalSection" :style="portalThemeStyle" class="portal-mobile-menu" aria-label="移动端菜单" @select="changePortalSectionFromMobile">
         <el-menu-item index="records"><el-icon><Document /></el-icon>录入信息</el-menu-item>
         <el-menu-item index="todo"><el-icon><List /></el-icon>待办详情</el-menu-item>
       </el-menu>
@@ -185,7 +204,7 @@
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
-            <el-form-item label="域名" prop="domainName" :required="domainRequired">
+            <el-form-item label="域名" prop="domainName" :class="{ 'is-required': domainRequired }">
               <el-input v-model="form.domainName" type="textarea" :rows="3" maxlength="500" placeholder="多个域名按行填写" />
             </el-form-item>
           </el-col>
@@ -243,16 +262,12 @@
         <el-form-item v-if="formAttachments.length" label="已有附件">{{ formAttachments.map((item) => item.originalName).join('；') }}</el-form-item>
       </el-form>
       <template #footer>
-        <div class="portal-editor-footer">
-          <div class="portal-editor-actions">
-            <el-button :disabled="saving" @click="formOpen = false">取消</el-button>
-            <el-button type="success" :loading="saving" @click="submitForm">提交</el-button>
-          </div>
-        </div>
+        <el-button :disabled="saving" @click="formOpen = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitForm">提交</el-button>
       </template>
     </el-drawer>
 
-    <el-drawer v-model="detailOpen" title="证书详情" size="min(620px, 100vw)" append-to-body>
+    <el-drawer v-model="detailOpen" title="证书详情" size="min(680px, 100vw)" append-to-body>
       <el-alert v-if="detail.cert" class="portal-review-alert" :type="reviewAlertType(detail.cert.approvalStatus)"
         :title="'审核结果：' + approvalLabel(detail.cert)" :closable="false" show-icon>
         <span v-if="approvalOpinion(detail.cert)" class="portal-review-message">
@@ -266,8 +281,12 @@
         <el-descriptions-item label="证书序列号">{{ detail.cert?.serialNumber || '-' }}</el-descriptions-item>
         <el-descriptions-item label="颁发机构">{{ detail.cert?.issuer || '-' }}</el-descriptions-item>
         <el-descriptions-item label="供应商">{{ detail.cert?.vendor || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="有效期止">{{ detail.cert?.notAfter || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="证书状态">{{ businessCertificateValidity(detail.cert?.notAfter, 365).text }}</el-descriptions-item>
+        <el-descriptions-item label="有效期">{{ detail.cert?.notAfter || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="证书状态">
+          <el-tag :type="businessCertificateValidity(detail.cert?.notAfter, 365).type" effect="light">
+            {{ businessCertificateValidity(detail.cert?.notAfter, 365).text }}
+          </el-tag>
+        </el-descriptions-item>
       </el-descriptions>
       <el-divider content-position="left">证书维护人</el-divider>
       <el-descriptions :column="1" :label-width="108" border class="portal-detail-fields">
@@ -303,13 +322,21 @@
       </template>
     </el-drawer>
   </div>
+  </el-config-provider>
 </template>
 
 <script setup name="RaPublicCertSelf" lang="ts">
 import { ElMessage, ElMessageBox, FormInstance, FormRules, type UploadUserFile } from 'element-plus';
-import { ArrowDown, Document, List, Menu, OfficeBuilding, Setting, SwitchButton, User } from '@element-plus/icons-vue';
+import { CaretBottom, Close, Document, List, OfficeBuilding, Setting, SwitchButton, User } from '@element-plus/icons-vue';
 import { useMediaQuery } from '@vueuse/core';
 import ManagementFrame from '@/layout/components/ManagementFrame.vue';
+import variables from '@/assets/styles/variables.module.scss';
+import SidebarLogo from '@/layout/components/Sidebar/Logo.vue';
+import Hamburger from '@/components/Hamburger/index.vue';
+import CertRowAction from '@/views/ra/components/CertRowAction.vue';
+import SearchMenu from '@/layout/components/TopBar/search.vue';
+import SizeSelect from '@/components/SizeSelect/index.vue';
+import defaultAvatar from '@/assets/images/profile.jpg';
 import { PublicCert, PublicCertAttachment, PublicCertDetail, PublicCertQuery, PublicCertType, SelfAccess } from '@/api/ra/publicCert';
 import UsageTable from './UsageTable.vue';
 import { businessCertificateValidity } from '@/utils/businessCertificateNotice';
@@ -335,7 +362,49 @@ const router = useRouter();
 const portalToken = ref(sessionStorage.getItem(portalStorageKey) || '');
 const portalReady = ref(false);
 const portalSection = ref<'records' | 'todo'>('records');
-const portalSidebarVisible = ref(true);
+type PortalSection = typeof portalSection.value;
+const portalPages: { id: PortalSection; label: string }[] = [
+  { id: 'records', label: '录入信息' },
+  { id: 'todo', label: '待办详情' }
+];
+const openedTabs = ref([portalPages[0]]);
+const portalSearch = ref<InstanceType<typeof SearchMenu>>();
+const portalSearchItems = [
+  { path: 'records', title: '录入信息', icon: 'documentation' },
+  { path: 'todo', title: '待办详情', icon: 'list' }
+];
+const layoutSizes = [
+  { label: '较大', value: 'large' },
+  { label: '默认', value: 'default' },
+  { label: '稍小', value: 'small' }
+] as const;
+const layoutKey = 'fawvw-public-cert-portal-layout';
+const layoutDefaults = { sidebar: true, theme: '#409EFF', darkSidebar: false, sidebarLogo: true, tagsView: true, fixedHeader: false, size: 'default' as 'large' | 'default' | 'small' };
+function readLayout() {
+  try {
+    return { ...layoutDefaults, ...JSON.parse(localStorage.getItem(layoutKey) || '{}') } as typeof layoutDefaults;
+  } catch {
+    return { ...layoutDefaults };
+  }
+}
+const layout = reactive(readLayout());
+const portalSidebarVisible = computed({ get: () => layout.sidebar, set: (value: boolean) => (layout.sidebar = value) });
+watch(layout, () => {
+  try { localStorage.setItem(layoutKey, JSON.stringify(layout)); } catch { /* Layout remains usable in this session. */ }
+});
+const portalThemeStyle = computed(() => {
+  const theme = /^#[0-9a-f]{6}$/i.test(layout.theme || '') ? layout.theme : layoutDefaults.theme;
+  return {
+    '--el-color-primary': theme,
+    '--el-menu-active-color': theme,
+    '--el-color-primary-light-3': `color-mix(in srgb, ${theme} 70%, var(--el-bg-color))`,
+    '--el-color-primary-light-5': `color-mix(in srgb, ${theme} 50%, var(--el-bg-color))`,
+    '--el-color-primary-light-7': `color-mix(in srgb, ${theme} 30%, var(--el-bg-color))`,
+    '--el-color-primary-light-8': `color-mix(in srgb, ${theme} 20%, var(--el-bg-color))`,
+    '--el-color-primary-light-9': `color-mix(in srgb, ${theme} 10%, var(--el-bg-color))`,
+    '--el-color-primary-dark-2': `color-mix(in srgb, ${theme} 80%, black)`
+  };
+});
 const portalMobileMenuOpen = ref(false);
 const sectionTitle = computed(() => (portalSection.value === 'todo' ? '待办详情' : '录入信息'));
 const compactLedger = useMediaQuery('(max-width: 960px)');
@@ -527,12 +596,37 @@ async function submitForm() {
 }
 
 function changePortalSection(value: string) {
-  portalSection.value = value === 'todo' ? 'todo' : 'records';
+  const page = portalPages.find((item) => item.id === value);
+  if (!page) return;
+  if (!openedTabs.value.some((item) => item.id === page.id)) openedTabs.value.push(page);
+  portalSection.value = page.id;
   queryParams.approvalStatus = '';
   queryParams.certStatus = '';
   rows.value = [];
   total.value = 0;
   handleQuery();
+}
+
+
+function closePortalTab(id: PortalSection) {
+  const index = openedTabs.value.findIndex((tab) => tab.id === id);
+  if (index < 0) return;
+  openedTabs.value.splice(index, 1);
+  if (portalSection.value !== id) return;
+  const next = openedTabs.value[index] || openedTabs.value[index - 1];
+  if (next) {
+    changePortalSection(next.id);
+  } else {
+    listVersion++;
+    rows.value = [];
+    total.value = 0;
+    loading.value = false;
+  }
+}
+
+function togglePortalSidebar() {
+  if (compactLedger.value) portalMobileMenuOpen.value = true;
+  else portalSidebarVisible.value = !portalSidebarVisible.value;
 }
 
 function changePortalSectionFromMobile(value: string) {
@@ -702,6 +796,8 @@ function resetPortal() {
   portalToken.value = '';
   portalReady.value = false;
   portalSection.value = 'records';
+  openedTabs.value = [portalPages[0]];
+  portalLayoutOpen.value = false;
   portalMobileMenuOpen.value = false;
   queryParams.approvalStatus = '';
   queryParams.pageNum = 1;
@@ -779,6 +875,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="scss">
+@use '../components/cert-list-layout' as *;
 .public-cert-self {
   --portal-navy: #1d3557;
   --portal-muted: #526779;
@@ -1028,104 +1125,46 @@ onUnmounted(() => {
   --el-button-hover-border-color: #0b84ff;
 }
 
-.portal-primary-action {
-  --el-button-bg-color: #326886;
-  --el-button-border-color: #326886;
-  --el-button-hover-bg-color: #285976;
-  --el-button-hover-border-color: #285976;
-
-  border-radius: 999px;
-  font-weight: 700;
-
-  &:not(.is-disabled) {
-    background: var(--portal-action);
-    box-shadow: 0 6px 16px rgb(27 117 109 / 20%);
-  }
-
-  &:not(.is-disabled):hover {
-    background: var(--el-button-hover-bg-color);
-  }
-}
-
-.portal-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 50px;
-  padding: 0 14px;
-  color: var(--el-text-color-primary);
-  white-space: nowrap;
-
-  h1 {
-    margin: 0;
-    font-size: 15px;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-}
-
-.portal-logo {
-  display: grid;
-  flex: 0 0 34px;
-  place-items: center;
-  height: 26px;
-  border-radius: 6px;
-  background: var(--portal-action);
-  color: #fff;
-  font-size: 13px;
-  font-weight: 800;
-}
-
 .portal-workspace {
   min-height: 100dvh;
-  background: var(--portal-canvas);
+  background: var(--el-bg-color);
 
   :deep(.main-container) {
     min-height: 100dvh;
   }
 }
 
-:global(#app .portal-sidebar.sidebar-container) {
-  border-right: 1px solid var(--el-border-color-light);
-  background: var(--el-bg-color);
-  box-shadow: none;
-}
+.portal-content {
+  @include cert-list-layout;
 
-:global(#app .portal-sidebar .el-menu-item.is-active) {
-  color: var(--portal-accent);
-  font-weight: 700;
-}
-
-.portal-sidebar {
-  --el-menu-active-color: var(--portal-tint);
-
-  :deep(.el-menu) {
-    background: transparent;
-  }
-
-  :deep(.el-menu-item) {
-    height: 44px;
-    margin: 4px 8px;
-    border-radius: 8px;
-    color: var(--el-text-color-primary);
+  .list-title {
+    margin: 0;
   }
 }
 
-.portal-workspace.hideSidebar .portal-brand {
-  justify-content: center;
-  padding: 0;
+.portal-fixed-header .portal-header {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+}
+
+.portal-sidebar :deep(.el-menu) {
+  background: transparent;
 }
 
 .portal-workspace.hideSidebar .portal-menu :deep(.el-menu-item) {
   display: flex;
   justify-content: center;
-  padding: 0 !important;
+  --el-menu-base-level-padding: 0;
+
+  .el-icon {
+    margin-right: 0;
+  }
 }
 
-.portal-menu {
-  :deep(.el-menu-item) {
-    font-size: 14px;
-  }
+.portal-mobile-menu :deep(.el-menu-item.is-active) {
+  background-color: var(--el-color-primary);
+  color: #fff;
 }
 
 .portal-navbar {
@@ -1133,8 +1172,8 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   height: 50px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--el-border-color-light);
+  padding-right: 12px;
+  box-shadow: 0 1px 4px rgba(0, 21, 41, 0.08);
   background: var(--el-bg-color);
 
   :deep(.el-dropdown) {
@@ -1145,18 +1184,21 @@ onUnmounted(() => {
 
 .portal-menu-toggle {
   flex: none;
-  width: 38px;
-  height: 40px;
-  padding: 0;
-  font-size: 18px;
+  height: 100%;
+  line-height: 46px;
+  cursor: pointer;
+  transition: background 0.3s;
+
+  &:hover {
+    background: rgba(0, 0, 0, 0.025);
+  }
 }
 
 .portal-mobile-title {
-  overflow: hidden;
+  flex: none;
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1165,22 +1207,80 @@ onUnmounted(() => {
   align-items: center;
   height: 34px;
   padding: 0 14px;
-  border-bottom: 1px solid var(--el-border-color-light);
+  gap: 4px;
+  overflow-x: auto;
+  border: 1px solid var(--el-border-color-light);
   background: var(--el-bg-color);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 3px rgba(0, 0, 0, 0.04);
 }
 
 .portal-tab {
-  min-width: 74px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
   height: 26px;
-  padding: 3px 10px;
   border: 1px solid var(--el-border-color-light);
-  border-radius: 6px;
-  background: var(--portal-tint);
-  color: var(--portal-accent);
+  border-radius: 4px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-regular);
   font-size: 12px;
-  font-weight: 600;
-  text-align: center;
   white-space: nowrap;
+
+  &:hover {
+    color: var(--el-color-primary);
+  }
+}
+
+.portal-tab.is-active {
+  border-color: var(--tags-view-active-border-color, var(--el-color-primary));
+  background: var(--tags-view-active-bg, var(--el-color-primary));
+  color: #fff;
+
+  &::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    margin-left: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+}
+
+.portal-tab-name, .portal-tab-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.portal-tab-name { padding: 3px 7px; }
+.portal-tab-close { display: grid; place-items: center; margin-right: 3px; padding: 3px; }
+
+.portal-header-tools {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+
+.portal-toolbar-button,
+.portal-toolbar-size {
+  display: inline-flex;
+  align-items: center;
+  height: 50px;
+  padding: 0 8px;
+  color: var(--el-text-color-regular);
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.portal-toolbar-button {
+  border: 0;
+  background: transparent;
+}
+
+.portal-toolbar-button:hover,
+.portal-toolbar-size:hover {
+  background: var(--el-fill-color-light);
 }
 
 .portal-account {
@@ -1199,251 +1299,17 @@ onUnmounted(() => {
   }
 }
 
-.portal-account-text {
-  display: grid;
-  min-width: 0;
-  max-width: 176px;
-  gap: 2px;
-  text-align: left;
-}
-
-.portal-account-name,
-.portal-account-id {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 16px;
-}
-
-.portal-account-name {
-  font-weight: 600;
-}
-
-.portal-account-id {
+.portal-account-label {
+  padding: 6px 16px;
   color: var(--el-text-color-secondary);
-  font-size: 11px;
+  font-size: 14px;
 }
 
-.portal-avatar,
-.portal-heading-icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 6px;
-  background: var(--portal-tint);
-  color: var(--portal-accent);
-}
-
-.portal-heading-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: var(--portal-action);
-  color: #fff;
-  font-size: 22px;
-}
-
-.portal-content {
-  width: 100%;
-  max-width: 1420px;
-  margin-inline: auto;
-  padding: 24px;
-}
-
-.portal-heading,
-.portal-heading-title,
-.portal-ledger-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.portal-heading {
-  flex-wrap: wrap;
-  justify-content: space-between;
-  margin-bottom: 18px;
-
-  h2 {
-    margin: 0;
-    color: var(--portal-navy);
-    font-size: clamp(21px, 3vw, 30px);
-    font-weight: 800;
-    line-height: 1.3;
-  }
-}
-
-.portal-ledger {
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--el-border-color-light);
+.portal-user-avatar {
+  width: 35px;
+  height: 35px;
   border-radius: 10px;
-  background: var(--el-bg-color);
-}
-
-.portal-query {
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--el-border-color-light);
-  background: var(--el-fill-color-extra-light);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 12px 16px;
-
-  :deep(.el-form-item) {
-    flex: 1 1 132px;
-    max-width: 240px;
-    min-width: 0;
-    margin: 0;
-  }
-
-  :deep(.el-select) {
-    width: 100%;
-  }
-
-  :deep(.el-form-item__label) {
-    margin-bottom: 4px;
-    color: var(--el-text-color-regular);
-    font-size: 13px;
-    font-weight: 600;
-  }
-}
-
-.portal-query-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-
-  :deep(.el-button--primary.is-plain) {
-    --el-button-text-color: var(--portal-accent);
-    --el-button-bg-color: var(--portal-tint);
-    --el-button-border-color: var(--el-border-color);
-    --el-button-hover-bg-color: #326886;
-    --el-button-hover-border-color: #326886;
-  }
-
-  :deep(.el-button + .el-button) {
-    margin-inline-start: 0;
-  }
-}
-
-.portal-ledger-heading {
-  min-height: 52px;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--el-border-color-light);
-
-  h3 {
-    margin: 0;
-    color: var(--portal-navy);
-    font-size: 16px;
-    font-weight: 700;
-  }
-}
-
-.portal-count {
-  margin-left: auto;
-  border-color: var(--el-border-color-light);
-  background: var(--portal-tint);
-  color: var(--portal-accent);
-  font-variant-numeric: tabular-nums;
-}
-
-.portal-ledger-footer {
-  display: flow-root;
-  min-height: 48px;
-  padding: 8px 16px;
-}
-
-.portal-record-table {
-  --el-table-header-bg-color: var(--portal-tint);
-  --el-table-row-hover-bg-color: var(--el-fill-color-extra-light);
-  width: 100%;
-
-  :deep(.el-table__header th.el-table__cell) {
-    color: var(--portal-navy);
-    font-size: 13px;
-    font-weight: 700;
-  }
-}
-
-.portal-row-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-
-  :deep(.el-button) {
-    min-width: 26px;
-    min-height: 28px;
-  }
-
-  :deep(.el-button + .el-button) {
-    margin-inline-start: 0;
-  }
-}
-
-.portal-expiry-time {
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.portal-review-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 5px;
-}
-
-.portal-review-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  min-width: 0;
-  max-width: 100%;
-  gap: 5px 8px;
-}
-
-.portal-review-domain {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--el-text-color-primary);
-  font-weight: 600;
-}
-
-.portal-review-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-
-.portal-review-preview {
-  display: -webkit-box;
-  max-width: 100%;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-
-  &.is-rejected {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--el-color-danger-dark-2);
-    font: inherit;
-    text-align: left;
-    text-decoration: underline;
-    cursor: pointer;
-  }
-
-  &.is-approved {
-    color: var(--el-color-success-dark-2);
-  }
+  object-fit: cover;
 }
 
 .portal-review-alert {
@@ -1478,18 +1344,6 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.portal-editor-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-inline-start: auto;
-
-  .el-button + .el-button {
-    margin-inline-start: 0;
-  }
-}
-
-.portal-review-message,
 .portal-detail-multiline {
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -1528,48 +1382,13 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 960px) {
-  .portal-content {
-    padding: 18px 20px;
-  }
-
-  .portal-row-actions {
-    gap: 2px;
-
-    :deep(.el-button) {
-      min-width: 22px;
-    }
-  }
-}
-
 @media (max-width: 680px) {
   .portal-navbar {
-    padding: 0 8px;
+    padding-right: 8px;
 
     :deep(.el-breadcrumb) {
       display: none;
     }
-  }
-
-  .portal-account-text {
-    max-width: 80px;
-  }
-
-  .portal-heading-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 9px;
-    font-size: 18px;
-  }
-
-  .portal-content,
-  .portal-query,
-  .portal-ledger-heading {
-    padding: 12px;
-  }
-
-  .portal-heading {
-    margin-bottom: 12px;
   }
 }
 
