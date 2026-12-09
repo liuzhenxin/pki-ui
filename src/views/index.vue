@@ -21,8 +21,8 @@
           <h1>{{ systemTitle }}</h1>
           <p v-if="canViewOpsOverview">查看平台运行状态、当前告警和服务器资源。</p>
         </div>
-        <span class="ops-home-version">前端版本 {{ frontendVersion }}</span>
-        <dl class="ops-home-system-info" aria-label="系统信息">
+        <span v-if="!canViewOpsLogs" class="ops-home-version">前端版本 {{ frontendVersion }}</span>
+        <dl v-if="!canViewOpsLogs" class="ops-home-system-info" aria-label="系统信息">
           <div>
             <dt>应用代码</dt>
             <dd>ops</dd>
@@ -810,6 +810,9 @@ const currentTenantId = computed(() => userStore.tenantId || localStorage.getIte
 const isOps = computed(() => String(currentTenantId.value) === '1');
 const canViewOpsOverview = computed(() => userStore.permissions.some((permission) => ['ops:overview', '*:*:*'].includes(permission)));
 const canViewOpsAudit = computed(() => userStore.permissions.some((permission) => ['ops:audit:page', '*:*:*'].includes(permission)));
+const canViewOpsLogs = computed(() =>
+  userStore.permissions.some((permission) => ['ops:logs:login:view', 'ops:logs:operate:view'].includes(permission))
+);
 const isKMC = computed(() => String(currentTenantId.value) === '3');
 const isNAS = computed(() => String(currentTenantId.value) === '10');
 const isCA = computed(() => String(currentTenantId.value) === '4');
@@ -857,7 +860,9 @@ const opsHomeLinks = computed(() => {
   const links = [
     { title: '服务器监控', description: '查看节点在线状态和资源用量', icon: 'Monitor', path: '/ops/servers', permission: 'ops:server:page' },
     { title: '容器管理', description: '查看实例状态和运行日志', icon: 'Box', path: '/ops/containers', permission: 'ops:container:page' },
-    { title: '运维审计', description: '查询运维操作及执行结果', icon: 'Document', path: '/ops/audit', permission: 'ops:audit:page' }
+    { title: '运维审计', description: '查询运维操作及执行结果', icon: 'Document', path: '/ops/audit', permission: 'ops:audit:page' },
+    { title: '登录日志', description: '查询 Ops 登录记录', icon: 'Document', path: '/ops/login-logs', permission: 'ops:logs:login:view' },
+    { title: '操作日志', description: '查询 Ops 管理操作记录', icon: 'Document', path: '/ops/operate-logs', permission: 'ops:logs:operate:view' }
   ];
   return links.filter(
     (item) =>
@@ -1310,7 +1315,7 @@ const initCharts = () => {
 };
 
 onMounted(async () => {
-  fetchTenantInfo();
+  if (!isOps.value || !canViewOpsLogs.value) fetchTenantInfo();
   if (isRA.value) {
     await fetchRaHomeData();
   }
