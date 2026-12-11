@@ -6,6 +6,7 @@ import { Plus, Delete, Top, Bottom, Postcard, CollectionTag, Timer, Calendar, Ed
 import { getProfile, saveProfile, modifyProfile } from '@/api/ca/profile';
 import { ProfileForm } from '@/api/ca/profile/types';
 import { parseJson, parseKeyAlgorithms } from '@/utils/json';
+import { normalizeSubjectAltNameModes, subjectAltNameModeOptions } from '@/utils/ca/profile-san';
 import {
   formatSubjectTypeLabel,
   getSubjectTypeDisplay,
@@ -399,20 +400,6 @@ extendedKeyUsageOptions.forEach((opt) => {
   extendedKeyUsageOIDMap[opt.value] = { oid: opt.oid, description: opt.label };
 });
 
-// 主体备用名称模式选项列表
-const subjectAltNameModeOptions = [
-  { value: 'rfc822Name', label: '电子邮件地址' },
-  { value: 'RFC822Name', label: 'RFC822名称' },
-  { value: 'dNSName', label: 'DNS名称' },
-  { value: 'DNSName', label: 'DNS名称(标准)' },
-  { value: 'directoryName', label: '目录名称' },
-  { value: 'ediPartyName', label: 'EDI参与方名称' },
-  { value: 'uniformResourceIdentifier', label: 'URI' },
-  { value: 'iPAddress', label: 'IP地址' },
-  { value: 'IPAddress', label: 'IP地址(标准)' },
-  { value: 'registeredID', label: '注册ID' }
-];
-
 const defaultConstraint: TemplateConstraint = {
   label: '通用终端证书',
   maxValidityDays: 3650,
@@ -457,7 +444,7 @@ const templateConstraints: Record<string, TemplateConstraint> = {
     requiredKeyUsages: ['digitalSignature'],
     extendedKeyUsages: ['serverAuth', 'clientAuth'],
     requiredExtendedKeyUsages: ['serverAuth'],
-    subjectAltNameModes: ['DNSName', 'IPAddress', 'dNSName', 'iPAddress']
+    subjectAltNameModes: ['DNSName', 'IPAddress']
   },
   TLS_CLIENT: {
     label: 'TLS 客户端',
@@ -479,7 +466,7 @@ const templateConstraints: Record<string, TemplateConstraint> = {
     requiredKeyUsages: ['keyEncipherment'],
     extendedKeyUsages: ['serverAuth', 'clientAuth'],
     requiredExtendedKeyUsages: [],
-    subjectAltNameModes: ['DNSName', 'IPAddress', 'dNSName', 'iPAddress', 'RFC822Name', 'rfc822Name']
+    subjectAltNameModes: ['DNSName', 'IPAddress', 'RFC822Name', 'rfc822Name']
   },
   EMAIL: {
     label: 'Email',
@@ -691,6 +678,7 @@ function getSelectedSubjectAltNameModes() {
 function buildProfileConf() {
   return {
     metadata: {
+      ...form.metadata,
       category: form.metadata?.category || form.name || '',
       details: form.metadata?.details || form.description || ''
     },
@@ -1252,7 +1240,10 @@ async function getProfileDetail(id: string | number) {
             // 处理type字段：可能是对象 {oid, description} 或字符串
             let typeValue = '';
             const rawType = ext.type;
-            if (rawType && typeof rawType === 'object' && rawType.description) {
+            const sanType = extensionTypeOIDMap.SubjectAlternativeName;
+            if (rawType === sanType.description || rawType === sanType.oid || rawType?.oid === sanType.oid) {
+              typeValue = 'SubjectAlternativeName';
+            } else if (rawType && typeof rawType === 'object' && rawType.description) {
               // 从description反推type值
               const typeEntry = Object.entries(extensionTypeOIDMap).find(([_, info]) => info.description === rawType.description);
               typeValue = typeEntry ? typeEntry[0] : rawType.description;
@@ -1266,7 +1257,10 @@ async function getProfileDetail(id: string | number) {
               critical: !!ext.critical,
               keyUsage: ext.keyUsage,
               extendedKeyUsage: ext.extendedKeyUsage,
-              subjectAltName: ext.subjectAltName
+              subjectAltName: ext.subjectAltName && {
+                ...ext.subjectAltName,
+                modes: normalizeSubjectAltNameModes(ext.subjectAltName.modes)
+              }
             };
 
             // 对于BasicConstraints，将basicConstraints转为config字符串

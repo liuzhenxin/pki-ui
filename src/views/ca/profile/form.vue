@@ -1,17 +1,24 @@
 <script setup name="ProfileForm" lang="ts">
-import { ref, reactive, toRefs, getCurrentInstance, ComponentInternalInstance, onMounted, computed, watch } from 'vue';
+import { ref, shallowRef, reactive, toRefs, getCurrentInstance, ComponentInternalInstance, onMounted, computed, watch } from 'vue';
 import { ElMessage, FormInstance, FormRules } from 'element-plus';
 import { useRouter, useRoute } from 'vue-router';
 import { Plus, Delete, Top, Bottom, Postcard, CollectionTag, Timer, Calendar, EditPen, Key } from '@element-plus/icons-vue';
 import { getProfile, listProfile, saveProfile, modifyProfile } from '@/api/ca/profile';
 import { ProfileForm } from '@/api/ca/profile/types';
+import type { ProfileCO } from '@/api/ca/types';
 import { parseJson, parseKeyAlgorithms } from '@/utils/json';
+import {
+  normalizeSubjectAltNameMode,
+  normalizeSubjectAltNameModes,
+  subjectAltNameModeOptions as commonSubjectAltNameModeOptions
+} from '@/utils/ca/profile-san';
 import {
   formatSubjectTypeLabel,
   getSubjectTypeDisplay,
   getSubjectTypeOid,
   getSubjectTypeValue,
-  subjectFieldOptions as commonOIDs
+  subjectFieldOptions as commonOIDs,
+  type SubjectFieldType
 } from '@/utils/ca/profile-subject';
 import {
   MAX_PROFILE_VALIDITY,
@@ -86,6 +93,7 @@ const signatureAlgorithmOptions = [
 const presetTemplates = [
   {
     name: 'RootCA证书模板',
+    purpose: 'RootCA',
     type: 'RootCA',
     certLevel: 'RootCA',
     category: 'RootCA',
@@ -94,6 +102,7 @@ const presetTemplates = [
   },
   {
     name: '子CA证书模板',
+    purpose: 'SubCA',
     type: 'SubCA',
     certLevel: 'SubCA',
     category: 'SubCA',
@@ -102,6 +111,7 @@ const presetTemplates = [
   },
   {
     name: 'TLS服务器证书模板',
+    purpose: 'TLS_SERVER',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -110,6 +120,7 @@ const presetTemplates = [
   },
   {
     name: 'TLS客户端证书模板',
+    purpose: 'TLS_CLIENT',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -118,6 +129,7 @@ const presetTemplates = [
   },
   {
     name: 'TLS服务器加密证书模板',
+    purpose: 'TLS_ENC',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -127,6 +139,7 @@ const presetTemplates = [
   },
   {
     name: 'TLS客户端加密证书模板',
+    purpose: 'TLS_ENC',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -135,6 +148,7 @@ const presetTemplates = [
   },
   {
     name: 'S/MIME证书模板',
+    purpose: 'EMAIL',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -143,6 +157,7 @@ const presetTemplates = [
   },
   {
     name: 'Email证书模板',
+    purpose: 'EMAIL',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -151,6 +166,7 @@ const presetTemplates = [
   },
   {
     name: 'OCSP证书模板',
+    purpose: 'OCSP',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -159,6 +175,7 @@ const presetTemplates = [
   },
   {
     name: '多用途证书模板',
+    purpose: 'DEFAULT',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -167,6 +184,7 @@ const presetTemplates = [
   },
   {
     name: '管理员证书模板',
+    purpose: 'DEFAULT',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -175,6 +193,7 @@ const presetTemplates = [
   },
   {
     name: '扩展证书模板',
+    purpose: 'DEFAULT',
     type: 'EndEntity',
     certLevel: 'EndEntity',
     category: 'EndEntity',
@@ -199,7 +218,10 @@ const keyAlgorithmOptions = [
   { value: 'SM2P256V1', label: 'SM2P256V1' }
 ];
 
+const selectedPreset = ref<string>();
+const endEntityPurpose = ref('DEFAULT');
 const form = reactive<ProfileForm>({ ...initFormData });
+const loadedProfile = shallowRef<{ data: ProfileCO; conf: Record<string, any> }>();
 const bindableProfiles = ref<any[]>([]);
 const dualSignProfileId = ref<string | number | undefined>();
 const dualEncProfileId = ref<string | number | undefined>();
@@ -361,6 +383,22 @@ const extensionTypeOIDMap: Record<string, { oid: string; description: string }> 
   'SMIMECapabilities': { oid: '1.2.840.113549.1.9.15', description: 'SMIMECapatibilities' }
 };
 
+function getProfileExtensionType(rawType?: string | { oid?: string; description?: string }) {
+  const oid = typeof rawType === 'object' ? rawType?.oid : undefined;
+  const name = typeof rawType === 'string' ? rawType : rawType?.description || '';
+  const normalizedName = name.replace(/[-_\s]/g, '').toLowerCase();
+  const entries = Object.entries(extensionTypeOIDMap);
+  const match = oid
+    ? entries.find(([, extension]) => extension.oid === oid)
+    : entries.find(
+        ([type, extension]) =>
+          extension.oid === name ||
+          type.toLowerCase() === normalizedName ||
+          extension.description.replace(/[-_\s]/g, '').toLowerCase() === normalizedName
+      );
+  return match?.[0] || name || oid || '';
+}
+
 // 主题字段值到描述的映射（用于 JSON 文件格式转换）
 const subjectValueToDescriptionMap: Record<string, string> = {
   c: 'country',
@@ -423,8 +461,7 @@ const keyUsageOptions = [
   { value: 'keyCertSign', label: '证书签名', oid: '5' },
   { value: 'cRLSign', label: 'CRL签名', oid: '6' },
   { value: 'encipherOnly', label: '仅加密', oid: '7' },
-  { value: 'decipherOnly', label: '仅解密', oid: '8' },
-  { value: 'contentCommitment', label: '内容承诺', oid: '1' }
+  { value: 'decipherOnly', label: '仅解密', oid: '8' }
 ];
 
 // 增强密钥用法选项列表
@@ -453,19 +490,7 @@ extendedKeyUsageOptions.forEach((opt) => {
   extendedKeyUsageOIDMap[opt.value] = { oid: opt.oid, description: opt.label };
 });
 
-// 主体备用名称模式选项列表
-const subjectAltNameModeOptions = [
-  { value: 'rfc822Name', label: '电子邮件地址' },
-  { value: 'RFC822Name', label: 'RFC822名称' },
-  { value: 'dNSName', label: 'DNS名称' },
-  { value: 'DNSName', label: 'DNS名称(标准)' },
-  { value: 'directoryName', label: '目录名称' },
-  { value: 'ediPartyName', label: 'EDI参与方名称' },
-  { value: 'uniformResourceIdentifier', label: 'URI' },
-  { value: 'iPAddress', label: 'IP地址' },
-  { value: 'IPAddress', label: 'IP地址(标准)' },
-  { value: 'registeredID', label: '注册ID' }
-];
+const subjectAltNameModeOptions = [...commonSubjectAltNameModeOptions, { value: 'otherName', label: '其他名称' }];
 
 const defaultConstraint: TemplateConstraint = {
   label: '通用终端证书',
@@ -503,11 +528,11 @@ const templateConstraints: Record<string, TemplateConstraint> = {
     label: 'TLS 服务器',
     subjectFields: ['country', 'organization', 'organizationalUnit', 'serialNumber', 'commonName'],
     requiredSubjectFields: ['commonName'],
-    keyUsages: ['digitalSignature', 'keyEncipherment', 'dataEncipherment', 'keyAgreement'],
+    keyUsages: ['digitalSignature', 'nonRepudiation', 'keyEncipherment', 'dataEncipherment', 'keyAgreement'],
     requiredKeyUsages: ['digitalSignature'],
     extendedKeyUsages: ['serverAuth', 'clientAuth'],
     requiredExtendedKeyUsages: ['serverAuth'],
-    subjectAltNameModes: ['DNSName', 'IPAddress', 'dNSName', 'iPAddress']
+    subjectAltNameModes: ['DNSName', 'IPAddress']
   },
   TLS_CLIENT: {
     label: 'TLS 客户端',
@@ -517,7 +542,7 @@ const templateConstraints: Record<string, TemplateConstraint> = {
     requiredKeyUsages: ['digitalSignature'],
     extendedKeyUsages: ['clientAuth'],
     requiredExtendedKeyUsages: ['clientAuth'],
-    subjectAltNameModes: ['RFC822Name', 'rfc822Name']
+    subjectAltNameModes: ['rfc822Name']
   },
   TLS_ENC: {
     label: 'TLS 加密',
@@ -527,7 +552,7 @@ const templateConstraints: Record<string, TemplateConstraint> = {
     requiredKeyUsages: ['keyEncipherment'],
     extendedKeyUsages: ['serverAuth', 'clientAuth'],
     requiredExtendedKeyUsages: [],
-    subjectAltNameModes: ['DNSName', 'IPAddress', 'dNSName', 'iPAddress', 'RFC822Name', 'rfc822Name']
+    subjectAltNameModes: ['DNSName', 'IPAddress', 'rfc822Name']
   },
   EMAIL: {
     label: 'Email',
@@ -537,7 +562,7 @@ const templateConstraints: Record<string, TemplateConstraint> = {
     requiredKeyUsages: ['digitalSignature'],
     extendedKeyUsages: ['emailProtection'],
     requiredExtendedKeyUsages: ['emailProtection'],
-    subjectAltNameModes: ['rfc822Name', 'RFC822Name']
+    subjectAltNameModes: ['rfc822Name']
   },
   OCSP: {
     label: 'OCSP',
@@ -569,53 +594,62 @@ const profileRules: FormRules = {
   ]
 };
 
-const templateConstraintKey = computed(() => {
-  const category = form.certLevel || form.metadata?.category || form.name || '';
-  const name = form.name || '';
-  const source = `${category} ${name}`.toLowerCase();
-  if (form.certLevel === 'RootCA' || source.includes('rootca') || source.includes('根')) {
-    return 'RootCA';
+const endEntityPurposes = ['DEFAULT', 'TLS_SERVER', 'TLS_CLIENT', 'TLS_ENC', 'EMAIL', 'OCSP'];
+const fixedPurpose = computed(() => (['RootCA', 'SubCA', 'DualEntity'].includes(form.certLevel) ? form.certLevel : undefined));
+const templateConstraintKey = computed({
+  get: () => fixedPurpose.value ?? endEntityPurpose.value,
+  set: (value: string) => {
+    if (endEntityPurposes.includes(value)) endEntityPurpose.value = value;
   }
-  if (form.certLevel === 'SubCA' || source.includes('subca') || source.includes('子ca')) {
-    return 'SubCA';
-  }
-  if (source.includes('ocsp')) {
-    return 'OCSP';
-  }
-  if (source.includes('email') || source.includes('邮件') || source.includes('smime') || source.includes('s/mime')) {
-    return 'EMAIL';
-  }
-  if (source.includes('加密') || source.includes('enc')) {
-    return 'TLS_ENC';
-  }
-  if (source.includes('客户端') || source.includes('tls-c')) {
-    return 'TLS_CLIENT';
-  }
-  if (source.includes('tls') || source.includes('服务器')) {
-    return 'TLS_SERVER';
-  }
-  return 'DEFAULT';
 });
+const purposeOptions = computed(() =>
+  (fixedPurpose.value ? [fixedPurpose.value] : endEntityPurposes).map((value) => ({
+    value,
+    label: value === 'DualEntity' ? '双证书组合' : (templateConstraints[value] ?? defaultConstraint).label
+  }))
+);
+
+function legacyEndEntityPurpose(name: string) {
+  const source = name.toLowerCase();
+  if (source.includes('ocsp')) return 'OCSP';
+  if (['email', '邮件', 'smime', 's/mime'].some((keyword) => source.includes(keyword))) return 'EMAIL';
+  if (source.includes('加密') || source.includes('enc')) return 'TLS_ENC';
+  if (source.includes('客户端') || source.includes('tls-c')) return 'TLS_CLIENT';
+  if (source.includes('tls') || source.includes('服务器')) return 'TLS_SERVER';
+  return undefined;
+}
 
 const activeConstraint = computed(() => templateConstraints[templateConstraintKey.value] || defaultConstraint);
 
-const allowedSubjectOptions = computed(() => {
-  const allowed = new Set(activeConstraint.value.subjectFields);
-  return commonOIDs.filter((item) => allowed.has(item.value));
-});
-
-type SubjectRdn = { type: string; originalType?: { oid: string; description?: string } };
+type SubjectRdn = {
+  type: string;
+  original?: { type?: SubjectFieldType; [key: string]: unknown };
+  originalType?: { oid: string; description?: string };
+  originalSanMapping?: { subjectType: string; toSAN: string };
+  minOccurs?: number;
+  maxOccurs?: number;
+  regex?: string;
+};
 
 function getRdnTypeDisplay(rdn: SubjectRdn) {
   return getSubjectTypeDisplay(rdn.originalType?.oid === rdn.type ? rdn.originalType : rdn.type);
 }
 
-function subjectOptionsForRdn(rdn: SubjectRdn) {
-  const allowed = allowedSubjectOptions.value;
-  if (!rdn.type || allowed.some((option) => option.value === rdn.type)) {
-    return allowed;
+// Keep the loaded rules available after a row is removed from the editable list.
+const savedSubjectFields = shallowRef(new Map<string, SubjectRdn>());
+const subjectOptions = computed(() => {
+  const recommended = new Set(activeConstraint.value.subjectFields);
+  const options = new Map(commonOIDs.map((field) => [field.value, field]));
+  for (const [value, rdn] of savedSubjectFields.value) {
+    if (value && !options.has(value)) options.set(value, { value, ...getRdnTypeDisplay(rdn) });
   }
-  return [...allowed, { value: rdn.type, ...getRdnTypeDisplay(rdn) }];
+  return [...options.values()].map((field) => ({ ...field, recommended: recommended.has(field.value) }));
+});
+const recommendedSubjectOptions = computed(() => subjectOptions.value.filter((option) => option.recommended));
+
+function selectSubjectType(index: number, value: string) {
+  const saved = savedSubjectFields.value.get(value);
+  if (saved) form.subjectItems[index] = { ...saved };
 }
 
 const availableKeyUsageOptions = computed(() => {
@@ -628,37 +662,22 @@ const availableExtendedKeyUsageOptions = computed(() => {
   return extendedKeyUsageOptions.filter((item) => allowed.has(item.value));
 });
 
-const availableSubjectAltNameModeOptions = computed(() => {
-  const allowed = new Set(activeConstraint.value.subjectAltNameModes);
-  return subjectAltNameModeOptions.filter((item) => allowed.has(item.value));
-});
-
-/** 建议项之外、但当前已保存的值仍要显示，否则页面上没有复选框，无法取消。 */
-function optionsWithSelectedOutside(
-  allowed: Array<{ value: string; label: string }>,
-  catalog: Array<{ value: string; label: string }>,
-  selected: string[] | undefined
-) {
-  const allowedValues = new Set(allowed.map((item) => item.value));
-  const extras = (selected || [])
-    .filter((value) => value && !allowedValues.has(value))
-    .map((value) => {
-      const known = catalog.find((item) => item.value === value);
-      return { value, label: known?.label || value, outsideSuggestion: true };
-    });
-  return [...allowed.map((item) => ({ value: item.value, label: item.label, outsideSuggestion: false })), ...extras];
+function optionsWithSavedValues(catalog: Array<{ value: string; label: string }>, savedValues: string[]) {
+  const extras = savedValues.filter((value) => !catalog.some((option) => option.value === value));
+  return [...catalog, ...extras.map((value) => ({ value, label: value }))];
 }
 
-function keyUsageOptionsForExtension(index: number) {
-  return optionsWithSelectedOutside(availableKeyUsageOptions.value, keyUsageOptions, selectedKeyUsages.value[index]);
+function normalizeCaSanModes(modes?: string[]) {
+  const values = normalizeSubjectAltNameModes(modes).map((mode) => {
+    const name = mode.toLowerCase();
+    if (name === 'uri') return 'uniformResourceIdentifier';
+    return subjectAltNameModeOptions.find((option) => option.value.toLowerCase() === name)?.value ?? mode;
+  });
+  return [...new Set(values)];
 }
 
-function extendedKeyUsageOptionsForExtension(index: number) {
-  return optionsWithSelectedOutside(availableExtendedKeyUsageOptions.value, extendedKeyUsageOptions, selectedExtendedKeyUsages.value[index]);
-}
-
-function subjectAltNameModeOptionsForExtension(index: number) {
-  return optionsWithSelectedOutside(availableSubjectAltNameModeOptions.value, subjectAltNameModeOptions, selectedSubjectAltNameModes.value[index]);
+function subjectAltNameModeOptionsForExtension(originalModes?: string[]) {
+  return optionsWithSavedValues(subjectAltNameModeOptions, normalizeCaSanModes(originalModes));
 }
 
 function normalizeUsageValue(usage: any) {
@@ -704,9 +723,13 @@ function expandUsageGroup(group: any, oidMap: Record<string, { oid: string; desc
       return;
     }
     // 从 oid 或 value 反推标准化 key
-    const entry = Object.entries(oidMap).find(([key, info]) => info.oid === raw || key === raw);
-    const value = entry ? entry[0] : raw;
-    if (!result.some((x) => x.value === value)) {
+    const name = oidMap === keyUsageOIDMap && raw === 'contentCommitment' ? 'nonRepudiation' : raw;
+    const entry = Object.entries(oidMap).find(([key, info]) => info.oid === name || key === name);
+    const value = entry ? entry[0] : name;
+    const existing = result.find((usage) => usage.value === value);
+    if (existing) {
+      existing.required ||= required;
+    } else {
       result.push({ value, required });
     }
   };
@@ -737,14 +760,12 @@ function getSelectedKeyUsageValues() {
   return (keyUsage?.keyUsage?.usages || []).map(normalizeUsageValue).filter(Boolean);
 }
 
-function getSelectedExtendedKeyUsageValues() {
+function getSelectedExtendedKeyUsageValues(requiredOnly = false) {
   const extendedKeyUsage = findExtension('ExtendedKeyUsage');
-  return (extendedKeyUsage?.extendedKeyUsage?.usages || []).map(normalizeUsageValue).filter(Boolean);
-}
-
-function getSelectedSubjectAltNameModes() {
-  const subjectAltName = findExtension('SubjectAlternativeName');
-  return subjectAltName?.subjectAltName?.modes || [];
+  return (extendedKeyUsage?.extendedKeyUsage?.usages || [])
+    .filter((usage: { required: boolean }) => !requiredOnly || usage.required)
+    .map(normalizeUsageValue)
+    .filter(Boolean);
 }
 
 function buildDualPairName() {
@@ -757,9 +778,15 @@ function buildDualPairName() {
 }
 
 function buildProfileConf() {
+  const originalProfile = loadedProfile.value;
+  const originalConf = originalProfile?.conf;
+  const originalLevel = originalConf?.certLevel || originalConf?.type || 'EndEntity';
+  const originalPair = originalLevel === form.certLevel ? originalConf?.dualCert : undefined;
   if (isDualEntityTemplate.value) {
     return {
       metadata: {
+        ...form.metadata,
+        purpose: templateConstraintKey.value,
         category: form.name || '双终端实体证书模板',
         details: form.description || ''
       },
@@ -768,9 +795,16 @@ function buildProfileConf() {
       keyAlgorithms: ['SM2P256V1'],
       signatureAlgorithms: ['SM3withSM2'],
       dualCert: {
-        pairName: buildDualPairName(),
-        pairDisplayName: form.name || '双终端实体证书模板',
-        pairDescription: form.description || '',
+        ...originalPair,
+        pairName: originalPair?.pairName || buildDualPairName(),
+        pairDisplayName:
+          form.name === originalProfile?.data.name && originalPair?.pairDisplayName != null
+            ? originalPair.pairDisplayName
+            : form.name || '双终端实体证书模板',
+        pairDescription:
+          (form.description ?? '') === (originalProfile?.data.description ?? '') && originalPair?.pairDescription != null
+            ? originalPair.pairDescription
+            : form.description || '',
         signProfileId: dualSignProfileId.value,
         encProfileId: dualEncProfileId.value
       }
@@ -778,9 +812,12 @@ function buildProfileConf() {
   }
   return {
     metadata: {
-      category: form.metadata?.category || form.name || '',
+      ...form.metadata,
+      purpose: templateConstraintKey.value,
+      category: form.metadata?.category || originalProfile?.data.name || form.name || '',
       details: form.metadata?.details || form.description || ''
     },
+    ...(originalPair && { dualCert: originalPair }),
     version: 'v3',
     certLevel: form.certLevel || 'EndEntity',
     maxSize: form.maxSize || 8400,
@@ -789,14 +826,16 @@ function buildProfileConf() {
     keypairGeneration: normalizeKeypairGeneration(form.keypairGeneration),
     keyAlgorithms: form.keyAlgorithms || ['RSA-2048'],
     signatureAlgorithms: form.signatureAlgorithms || [],
-    subject: (form.subjectItems || []).map((item: any) => ({
+    subject: (form.subjectItems || []).map((item: SubjectRdn) => ({
+      ...(item.originalType?.oid === item.type ? item.original : undefined),
       type: {
         oid: getSubjectTypeOid(item.type),
         description: item.originalType?.oid === item.type ? item.originalType.description : subjectDescriptionToValueMap[item.type] || item.type
       },
       minOccurs: item.minOccurs,
       maxOccurs: item.maxOccurs,
-      regex: item.regex
+      regex: item.regex,
+      toSAN: item.originalSanMapping?.subjectType === item.type ? item.originalSanMapping.toSAN : undefined
     })),
     subjectToSubjectAltNames: form.subjectToSubjectAltNames || [],
     extensions: (form.extensions || [])
@@ -817,16 +856,17 @@ function buildProfileConf() {
       })
       .map((ext) => {
         const extConfig: any = {
-          type: extensionTypeOIDMap[ext.type] || { oid: '', description: ext.type },
+          ...ext.original,
+          type: extensionTypeOIDMap[ext.type] || ext.original?.type || { oid: '', description: ext.type },
           required: ext.required
         };
         if (ext.critical !== undefined) {
           extConfig.critical = ext.critical;
         }
         if (ext.type === 'KeyUsage' && ext.keyUsage) {
-          extConfig.critical = true;
-          extConfig.required = true;
-          extConfig.inRequest = 'optional';
+          extConfig.critical = ext.original ? ext.critical : true;
+          extConfig.required = ext.original ? ext.required : true;
+          extConfig.inRequest = ext.original?.inRequest ?? 'optional';
           extConfig.keyUsage = {
             usages: ext.keyUsage.usages.map((u: any) => {
               const oidInfo = keyUsageOIDMap[normalizeUsageValue(u)] || { oid: normalizeUsageValue(u), description: normalizeUsageValue(u) };
@@ -840,7 +880,7 @@ function buildProfileConf() {
           };
         }
         if (ext.type === 'ExtendedKeyUsage' && ext.extendedKeyUsage) {
-          extConfig.inRequest = 'optional';
+          extConfig.inRequest = ext.original?.inRequest ?? 'optional';
           extConfig.extendedKeyUsage = {
             usages: ext.extendedKeyUsage.usages.map((u: any) => {
               const oidInfo = extendedKeyUsageOIDMap[normalizeUsageValue(u)] || { oid: normalizeUsageValue(u), description: normalizeUsageValue(u) };
@@ -854,7 +894,7 @@ function buildProfileConf() {
           };
         }
         if (ext.type === 'SubjectAlternativeName' && ext.subjectAltName) {
-          extConfig.inRequest = 'optional';
+          extConfig.inRequest = ext.original?.inRequest ?? 'optional';
           extConfig.subjectAltName = ext.subjectAltName;
         }
         if (ext.type === 'BasicConstraints' && ext.config) {
@@ -894,11 +934,9 @@ function validateTemplate() {
   const subjectFields = (form.subjectItems || []).map((item: any) => item.type).filter(Boolean);
   const keyUsages = getSelectedKeyUsageValues();
   const extendedKeyUsages = getSelectedExtendedKeyUsageValues();
-  const subjectAltNameModes = getSelectedSubjectAltNameModes();
   const allowedSubjects = new Set(constraint.subjectFields);
   const allowedKeyUsages = new Set(constraint.keyUsages);
   const allowedExtendedKeyUsages = new Set(constraint.extendedKeyUsages);
-  const allowedSubjectAltNameModes = new Set(constraint.subjectAltNameModes);
 
   constraint.requiredSubjectFields.forEach((field) => {
     if (!subjectFields.includes(field)) {
@@ -934,8 +972,11 @@ function validateTemplate() {
     }
   });
   constraint.requiredExtendedKeyUsages.forEach((usage) => {
+    const label = extendedKeyUsageOIDMap[usage]?.description || usage;
     if (!extendedKeyUsages.includes(usage)) {
-      issues.push({ level: 'error', tab: 'extensions', message: `增强密钥用法缺少 ${extendedKeyUsageOIDMap[usage]?.description || usage}` });
+      issues.push({ level: 'error', tab: 'extensions', message: `增强密钥用法缺少 ${label}` });
+    } else if (templateConstraintKey.value === 'TLS_SERVER' && !getSelectedExtendedKeyUsageValues(true).includes(usage)) {
+      issues.push({ level: 'error', tab: 'extensions', message: `请将 ${label} 设为必选` });
     }
   });
   extendedKeyUsages.forEach((usage) => {
@@ -945,11 +986,6 @@ function validateTemplate() {
         tab: 'extensions',
         message: `${extendedKeyUsageOIDMap[usage]?.description || usage} 不属于 ${constraint.label} 模板建议 EKU`
       });
-    }
-  });
-  subjectAltNameModes.forEach((mode: string) => {
-    if (!allowedSubjectAltNameModes.has(mode)) {
-      issues.push({ level: 'warning', tab: 'extensions', message: `${mode} 不属于 ${constraint.label} 模板建议 SAN 类型` });
     }
   });
   if (!parseProfileValidity(form.validity)) {
@@ -984,6 +1020,7 @@ function locateIssue(issue: TemplateIssue) {
 function handlePresetTemplateChange(templateName: string) {
   const template = presetTemplates.find((t) => t.name === templateName);
   if (template) {
+    endEntityPurpose.value = endEntityPurposes.includes(template.purpose) ? template.purpose : 'DEFAULT';
     form.name = template.name;
     form.type = template.type;
     form.certLevel = template.certLevel;
@@ -1084,16 +1121,12 @@ function moveDown(index: number) {
 
 /** 添加常用字段 */
 function addCommonRdn(common: { value: string; label: string }) {
-  if (!form.subjectItems) {
-    form.subjectItems = [];
-  }
-  if (form.subjectItems.some((item: any) => item.type === common.value)) {
+  if (form.subjectItems?.some((item: SubjectRdn) => item.type === common.value)) {
     ElMessage.warning(`${common.label}已配置，多值请调整该字段的最小/最大出现次数`);
     return;
   }
-  form.subjectItems.push({
-    type: common.value
-  });
+  form.subjectItems ??= [];
+  form.subjectItems.push({ ...savedSubjectFields.value.get(common.value), type: common.value });
 }
 
 /** 添加主题到备用名称映射 */
@@ -1127,6 +1160,15 @@ function isKeyUsageRequired(extIndex: number, value: string): boolean {
   return usage ? usage.required : false;
 }
 
+function updateUsageSelection(group: { usages: Array<{ value: string; required: boolean }>; requiredValues?: Set<string> }, values: string[]) {
+  const required = (group.requiredValues ??= new Set<string>());
+  for (const usage of group.usages) {
+    if (usage.required) required.add(usage.value);
+    else required.delete(usage.value);
+  }
+  group.usages = values.map((value) => ({ value, required: required.has(value) }));
+}
+
 /** 处理密钥用法复选框组变化 */
 function handleKeyUsageGroupChange(extIndex: number, values: string[]) {
   const ext = form.extensions[extIndex];
@@ -1136,18 +1178,7 @@ function handleKeyUsageGroupChange(extIndex: number, values: string[]) {
     ext.keyUsage = { usages: [] };
   }
 
-  // 清空现有的usages
-  const oldUsages = [...ext.keyUsage.usages];
-  ext.keyUsage.usages = [];
-
-  // 重新构建usages，保留之前的required设置
-  values.forEach((value) => {
-    const oldUsage = oldUsages.find((u: any) => u.value === value);
-    ext.keyUsage.usages.push({
-      required: oldUsage?.required || false,
-      value: value
-    });
-  });
+  updateUsageSelection(ext.keyUsage, values);
 }
 
 /** 处理密钥用法必须属性变化 */
@@ -1164,6 +1195,7 @@ function handleKeyUsageRequiredChange(extIndex: number, value: string, required:
 /** 处理扩展类型变化 */
 function handleExtensionTypeChange(index: number) {
   const ext = form.extensions[index];
+  ext.original = undefined;
   // 如果切换扩展类型，清理之前的数据
   if (ext.type !== 'KeyUsage') {
     ext.keyUsage = null;
@@ -1217,18 +1249,7 @@ function handleExtendedKeyUsageGroupChange(extIndex: number, values: string[]) {
     ext.extendedKeyUsage = { usages: [] };
   }
 
-  // 清空现有的usages
-  const oldUsages = [...ext.extendedKeyUsage.usages];
-  ext.extendedKeyUsage.usages = [];
-
-  // 重新构建usages，保留之前的required设置
-  values.forEach((value) => {
-    const oldUsage = oldUsages.find((u: any) => u.value === value);
-    ext.extendedKeyUsage.usages.push({
-      required: oldUsage?.required || false,
-      value: value
-    });
-  });
+  updateUsageSelection(ext.extendedKeyUsage, values);
 }
 
 /** 处理增强密钥用法必须属性变化 */
@@ -1324,14 +1345,18 @@ async function getProfileDetail(id: string | number) {
       throw new Error('未获取到模板数据');
     }
     Object.assign(form, data);
+    const conf = parseJson(data.conf) || {};
+    form.certLevel = conf.certLevel || conf.type || data.type || 'EndEntity';
+    endEntityPurpose.value = endEntityPurposes.includes(conf.metadata?.purpose)
+      ? conf.metadata.purpose
+      : (legacyEndEntityPurpose(data.name || '') ?? legacyEndEntityPurpose(conf.metadata?.category || '') ?? 'DEFAULT');
 
     // 解析conf字段
     if (data.conf) {
-      const conf = parseJson(data.conf);
+      loadedProfile.value = { data, conf };
 
       // 解析新格式的字段
       form.metadata = conf.metadata || { category: '', details: '' };
-      form.certLevel = conf.certLevel || conf.type || 'EndEntity';
       if (form.certLevel === 'DualEntity') {
         dualSignProfileId.value = conf.dualCert?.signProfileId;
         dualEncProfileId.value = conf.dualCert?.encProfileId;
@@ -1346,19 +1371,27 @@ async function getProfileDetail(id: string | number) {
 
       // 解析subject（处理可能存在的 rdns 嵌套）
       const subjectRaw = conf.subject?.rdns || (Array.isArray(conf.subject) ? conf.subject : []);
-      form.subjectItems = subjectRaw.map((item: any) => {
+      const savedRdns: SubjectRdn[] = subjectRaw.map((item: any) => {
         const type = getSubjectTypeValue(item.type);
         return {
           type,
+          original: item,
           originalType: item.type?.oid === type ? item.type : undefined,
+          originalSanMapping: item.toSAN != null ? { subjectType: type, toSAN: item.toSAN } : undefined,
           minOccurs: item.minOccurs !== undefined ? item.minOccurs : 1,
           maxOccurs: item.maxOccurs,
           regex: item.regex
         };
       });
 
+      savedSubjectFields.value = new Map(savedRdns.map((rdn) => [rdn.type, rdn]));
+      form.subjectItems = savedRdns.map((rdn) => ({ ...rdn }));
+
       // 解析主题到备用名称映射
-      form.subjectToSubjectAltNames = conf.subjectToSubjectAltNames || [];
+      form.subjectToSubjectAltNames = (conf.subjectToSubjectAltNames || []).map((mapping) => ({
+        ...mapping,
+        target: normalizeSubjectAltNameMode(mapping.target)
+      }));
 
       // 解析扩展信息
       if (conf.extensions && Array.isArray(conf.extensions)) {
@@ -1366,24 +1399,17 @@ async function getProfileDetail(id: string | number) {
           .map((ext: any) => {
             if (!ext) return null;
 
-            // 处理type字段：可能是对象 {oid, description} 或字符串
-            let typeValue = '';
-            const rawType = ext.type;
-            if (rawType && typeof rawType === 'object' && rawType.description) {
-              // 从description反推type值
-              const typeEntry = Object.entries(extensionTypeOIDMap).find(([_, info]) => info.description === rawType.description);
-              typeValue = typeEntry ? typeEntry[0] : rawType.description;
-            } else {
-              typeValue = rawType;
-            }
-
             const extData: any = {
-              type: typeValue,
+              original: ext,
+              type: getProfileExtensionType(ext.type),
               required: !!ext.required,
               critical: !!ext.critical,
               keyUsage: ext.keyUsage,
               extendedKeyUsage: ext.extendedKeyUsage,
-              subjectAltName: ext.subjectAltName
+              subjectAltName: ext.subjectAltName && {
+                ...ext.subjectAltName,
+                modes: normalizeCaSanModes(ext.subjectAltName.modes)
+              }
             };
 
             // 对于BasicConstraints，将basicConstraints转为config字符串
@@ -1407,11 +1433,19 @@ async function getProfileDetail(id: string | number) {
             // 处理KeyUsage：标准化 usages 格式（兼容 {value} 旧格式与 {required/optional} 新格式）
             if (extData.type === 'KeyUsage' && ext.keyUsage) {
               extData.keyUsage = { usages: expandUsageGroup(ext.keyUsage, keyUsageOIDMap) };
+              extData.keyUsageOptions = optionsWithSavedValues(
+                keyUsageOptions,
+                extData.keyUsage.usages.map((usage) => usage.value)
+              );
             }
 
             // 处理ExtendedKeyUsage：标准化 usages 格式（兼容两种格式）
             if (extData.type === 'ExtendedKeyUsage' && ext.extendedKeyUsage) {
               extData.extendedKeyUsage = { usages: expandUsageGroup(ext.extendedKeyUsage, extendedKeyUsageOIDMap) };
+              extData.extendedKeyUsageOptions = optionsWithSavedValues(
+                extendedKeyUsageOptions,
+                extData.extendedKeyUsage.usages.map((usage) => usage.value)
+              );
             }
 
             return extData;
@@ -1480,7 +1514,7 @@ onMounted(() => {
                       </div>
                     </template>
                     <el-select
-                      v-model="form.name"
+                      v-model="selectedPreset"
                       placeholder="请选择预设模板或自定义"
                       style="width: 100%"
                       clearable
@@ -1505,7 +1539,7 @@ onMounted(() => {
                         <span>模板名称</span>
                       </div>
                     </template>
-                    <el-input v-model="form.name" placeholder="请输入模板名称" :disabled="isEdit" clearable />
+                    <el-input v-model="form.name" placeholder="请输入模板名称" clearable />
                   </el-form-item>
                 </el-col>
                 <el-col :span="12">
@@ -1528,6 +1562,11 @@ onMounted(() => {
                   </el-form-item>
                 </el-col>
               </el-row>
+              <el-form-item label="模板用途">
+                <el-select v-model="templateConstraintKey" :disabled="!!fixedPurpose" style="width: 100%">
+                  <el-option v-for="option in purposeOptions" :key="option.value" :label="option.label" :value="option.value" />
+                </el-select>
+              </el-form-item>
               <el-alert v-if="!isDualEntityTemplate" type="info" :closable="false" show-icon class="constraint-alert">
                 <template #title>
                   当前按 {{ activeConstraint.label }} 模板约束校验，最大有效期为 {{ formatProfileValidity(form.validity) }}
@@ -1723,13 +1762,22 @@ onMounted(() => {
                     <el-row :gutter="20">
                       <el-col :span="24">
                         <el-form-item label="字段类型" :prop="`subjectItems.${index}.type`">
-                          <el-select v-model="rdn.type" placeholder="请选择字段类型" style="width: 100%" filterable>
+                          <el-select
+                            v-model="rdn.type"
+                            @change="selectSubjectType(index, $event)"
+                            placeholder="请选择字段类型"
+                            style="width: 100%"
+                            filterable
+                          >
                             <el-option
-                              v-for="option in subjectOptionsForRdn(rdn)"
+                              v-for="option in subjectOptions"
                               :key="option.value"
                               :label="formatSubjectTypeLabel(option)"
                               :value="option.value"
-                            />
+                            >
+                              {{ formatSubjectTypeLabel(option) }}
+                              <el-tag v-if="option.recommended" size="small" effect="plain">推荐</el-tag>
+                            </el-option>
                           </el-select>
                         </el-form-item>
                       </el-col>
@@ -1765,17 +1813,18 @@ onMounted(() => {
 
               <!-- 常用OID快捷添加 -->
               <div class="quick-add-section">
-                <div class="quick-add-title">常用字段快捷添加：</div>
+                <div class="quick-add-title">主体字段快捷添加</div>
                 <el-space wrap>
                   <el-tag
-                    v-for="common in commonOIDs"
+                    v-for="common in subjectOptions"
                     :key="common.value"
                     type="info"
                     effect="plain"
                     style="cursor: pointer"
                     @click="addCommonRdn(common)"
                   >
-                    {{ common.label }}
+                    {{ common.value === common.oid ? formatSubjectTypeLabel(common) : common.label }}
+                    <span v-if="common.recommended"> · 推荐</span>
                   </el-tag>
                 </el-space>
               </div>
@@ -1805,9 +1854,9 @@ onMounted(() => {
                         <el-col :span="10">
                           <el-form-item label="目标类型" label-width="80px">
                             <el-select v-model="mapping.target" placeholder="请选择目标类型" style="width: 100%">
-                              <el-option label="DNS名称" value="DNSName" />
+                              <el-option label="DNS 名称" value="DNSName" />
                               <el-option label="IP地址" value="IPAddress" />
-                              <el-option label="RFC822名称" value="RFC822Name" />
+                              <el-option label="电子邮件地址" value="rfc822Name" />
                               <el-option label="URI" value="URI" />
                               <el-option label="目录名称" value="DirectoryName" />
                             </el-select>
@@ -1854,7 +1903,7 @@ onMounted(() => {
                       <el-divider content-position="left" style="margin: 15px 0">密钥用法配置</el-divider>
                       <div class="keyusages-checkbox-list">
                         <div class="keyusage-grid">
-                          <div v-for="opt in keyUsageOptionsForExtension(index)" :key="opt.value" class="keyusage-checkbox-item">
+                          <div v-for="opt in ext.keyUsageOptions || keyUsageOptions" :key="opt.value" class="keyusage-checkbox-item">
                             <el-row :gutter="8" align="middle">
                               <el-col :span="16">
                                 <el-checkbox
@@ -1873,10 +1922,8 @@ onMounted(() => {
                                   "
                                 >
                                   {{ opt.label }}
-                                  <el-tag v-if="opt.outsideSuggestion" type="warning" size="small" effect="plain" style="margin-left: 6px"
-                                    >可取消</el-tag
-                                  >
                                 </el-checkbox>
+                                <el-tag v-if="activeConstraint.keyUsages.includes(opt.value)" size="small" effect="plain">推荐</el-tag>
                               </el-col>
                               <el-col :span="8">
                                 <el-checkbox
@@ -1898,15 +1945,8 @@ onMounted(() => {
                     <template v-if="ext.type === 'ExtendedKeyUsage'">
                       <el-divider content-position="left" style="margin: 15px 0">增强密钥用法配置</el-divider>
                       <div class="keyusages-checkbox-list">
-                        <el-alert
-                          v-if="extendedKeyUsageOptionsForExtension(index).length === 0"
-                          type="info"
-                          :closable="false"
-                          show-icon
-                          title="当前证书级别不建议配置增强密钥用法"
-                        />
-                        <div v-else class="keyusage-grid">
-                          <div v-for="opt in extendedKeyUsageOptionsForExtension(index)" :key="opt.value" class="keyusage-checkbox-item">
+                        <div class="keyusage-grid">
+                          <div v-for="opt in ext.extendedKeyUsageOptions || extendedKeyUsageOptions" :key="opt.value" class="keyusage-checkbox-item">
                             <el-row :gutter="8" align="middle">
                               <el-col :span="16">
                                 <el-checkbox
@@ -1925,10 +1965,8 @@ onMounted(() => {
                                   "
                                 >
                                   {{ opt.label }}
-                                  <el-tag v-if="opt.outsideSuggestion" type="warning" size="small" effect="plain" style="margin-left: 6px"
-                                    >可取消</el-tag
-                                  >
                                 </el-checkbox>
+                                <el-tag v-if="activeConstraint.extendedKeyUsages.includes(opt.value)" size="small" effect="plain">推荐</el-tag>
                               </el-col>
                               <el-col :span="8">
                                 <el-checkbox
@@ -1955,13 +1993,13 @@ onMounted(() => {
                           @change="handleSubjectAltNameModeGroupChange(index, $event.map(String))"
                         >
                           <div class="keyusage-grid">
-                            <div v-for="opt in subjectAltNameModeOptionsForExtension(index)" :key="opt.value" class="keyusage-checkbox-item">
-                              <el-checkbox :value="opt.value">
-                                {{ opt.label }}
-                                <el-tag v-if="opt.outsideSuggestion" type="warning" size="small" effect="plain" style="margin-left: 6px"
-                                  >可取消</el-tag
-                                >
-                              </el-checkbox>
+                            <div
+                              v-for="opt in subjectAltNameModeOptionsForExtension(ext.original?.subjectAltName?.modes)"
+                              :key="opt.value"
+                              class="keyusage-checkbox-item"
+                            >
+                              <el-checkbox :value="opt.value">{{ opt.label }}</el-checkbox>
+                              <el-tag v-if="activeConstraint.subjectAltNameModes.includes(opt.value)" size="small" effect="plain">推荐</el-tag>
                             </div>
                           </div>
                         </el-checkbox-group>
@@ -1987,10 +2025,10 @@ onMounted(() => {
               </el-descriptions>
 
               <div class="constraint-block">
-                <div class="constraint-title">允许的主题字段</div>
+                <div class="constraint-title">推荐的主题字段</div>
                 <el-space wrap>
                   <el-tag
-                    v-for="item in allowedSubjectOptions"
+                    v-for="item in recommendedSubjectOptions"
                     :key="item.value"
                     :type="activeConstraint.requiredSubjectFields.includes(item.value) ? 'danger' : 'info'"
                     effect="plain"
@@ -2001,7 +2039,7 @@ onMounted(() => {
               </div>
 
               <div class="constraint-block">
-                <div class="constraint-title">允许的 KU</div>
+                <div class="constraint-title">推荐的 KU</div>
                 <el-space wrap>
                   <el-tag
                     v-for="item in availableKeyUsageOptions"
@@ -2015,7 +2053,7 @@ onMounted(() => {
               </div>
 
               <div class="constraint-block">
-                <div class="constraint-title">允许的 EKU</div>
+                <div class="constraint-title">推荐的 EKU</div>
                 <el-space v-if="availableExtendedKeyUsageOptions.length" wrap>
                   <el-tag
                     v-for="item in availableExtendedKeyUsageOptions"

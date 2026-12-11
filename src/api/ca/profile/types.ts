@@ -19,6 +19,7 @@ export interface ProfileForm {
   metadata?: {
     category: string;
     details: string;
+    purpose?: string;
   };
   maxSize?: number;
   validity?: string;

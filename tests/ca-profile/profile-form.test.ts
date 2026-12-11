@@ -7,7 +7,8 @@ import ProfileForm from '@/views/ca/profile/form.vue';
 import { getProfile, listProfile, modifyProfile, saveProfile } from '@/api/ca/profile';
 
 const router = vi.hoisted(() => ({ back: vi.fn() }));
-vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => ({ query: { id: '10' } }) }));
+const route = vi.hoisted(() => ({ query: { id: '10' as string | undefined } }));
+vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => route }));
 vi.mock('@/api/ca/profile', () => ({ getProfile: vi.fn(), listProfile: vi.fn(), modifyProfile: vi.fn(), saveProfile: vi.fn() }));
 vi.mock('element-plus', async (original) => ({
   ...(await original<typeof import('element-plus')>()),
@@ -52,6 +53,22 @@ const NumberInput = defineComponent({
       });
   }
 });
+const Checkbox = defineComponent({
+  props: { modelValue: Boolean, disabled: Boolean },
+  emits: ['change'],
+  setup(props, { slots, emit }) {
+    return () =>
+      h('label', [
+        h('input', {
+          type: 'checkbox',
+          checked: props.modelValue,
+          disabled: props.disabled,
+          onChange: (event: Event) => emit('change', (event.target as HTMLInputElement).checked)
+        }),
+        slots.default?.()
+      ]);
+  }
+});
 
 function fixture(validity = '10y', root = false) {
   return {
@@ -85,9 +102,23 @@ function fixture(validity = '10y', root = false) {
   };
 }
 
+function tlsServerFixture(serverAuthRequired = true) {
+  const data = fixture();
+  data.name = 'TLS服务器证书模板';
+  const conf = JSON.parse(data.conf);
+  conf.subject.pop();
+  const eku = conf.extensions.find((ext: any) => ext.type.oid === '2.5.29.37');
+  eku.extendedKeyUsage.usages = [
+    { value: 'serverAuth', required: serverAuthRequired },
+    { value: 'clientAuth', required: false }
+  ];
+  data.conf = JSON.stringify(conf);
+  return data;
+}
+
 let wrapper: ReturnType<typeof mount>;
-async function open(validity = '10y', root = false) {
-  vi.mocked(getProfile).mockResolvedValue({ data: fixture(validity, root) } as any);
+async function open(data = fixture()) {
+  vi.mocked(getProfile).mockResolvedValue({ data } as any);
   wrapper = mount(ProfileForm, {
     global: {
       components: { ElForm, ElFormItem },
@@ -104,9 +135,13 @@ async function open(validity = '10y', root = false) {
         ElAlert: slotStub,
         ElIcon: true,
         ElDivider: true,
-        ElInput: true,
+        ElInput: {
+          props: ['modelValue'],
+          emits: ['update:modelValue'],
+          template: `<input :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />`
+        },
         ElCheckboxGroup: true,
-        ElCheckbox: true,
+        ElCheckbox: Checkbox,
         ElCheckboxButton: true,
         ElEmpty: true,
         ElInputNumber: NumberInput,
@@ -140,10 +175,100 @@ function savedConf() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  route.query.id = '10';
   vi.mocked(listProfile).mockResolvedValue({ data: [] } as any);
   vi.mocked(modifyProfile).mockResolvedValue({} as any);
 });
 afterEach(() => wrapper?.unmount());
+
+function purposeSelect() {
+  return wrapper
+    .findAll('.el-form-item')
+    .find((item) => item.find('.el-form-item__label').element?.textContent?.trim() === '模板用途')!
+    .get('select');
+}
+
+it('initializes legacy purpose once, changes recommendations only by selection, and reopens the saved purpose after a rename', async () => {
+  const data = tlsServerFixture();
+  const conf = JSON.parse(data.conf);
+  conf.metadata = { category: 'legacy', source: 'fixture' };
+  await open({ ...data, conf: JSON.stringify(conf) });
+  expect(purposeSelect().element.value).toBe('TLS_SERVER');
+  const recommended = (label: string) =>
+    wrapper
+      .findAll('.keyusage-checkbox-item')
+      .find((row) => row.text().includes(label))!
+      .text()
+      .includes('推荐');
+  await wrapper.get('input[placeholder="请输入模板名称"]').setValue('OCSP 新名称');
+  expect(purposeSelect().element.value).toBe('TLS_SERVER');
+  expect(recommended('OCSP签名')).toBe(false);
+  await purposeSelect().setValue('DEFAULT');
+  expect(recommended('OCSP签名')).toBe(true);
+  await save();
+  const saved = savedConf();
+  expect(saved.metadata).toMatchObject({ category: 'legacy', source: 'fixture', purpose: 'DEFAULT' });
+  expect(vi.mocked(modifyProfile).mock.calls[0][0].co.name).toBe('OCSP 新名称');
+  wrapper.unmount();
+  await open({ ...data, name: 'OCSP 新名称', conf: JSON.stringify(saved) });
+  expect(purposeSelect().element.value).toBe('DEFAULT');
+  expect(recommended('OCSP签名')).toBe(true);
+});
+
+it('initializes a new preset purpose and keeps the selected purpose when typing a name', async () => {
+  route.query.id = undefined;
+  await open();
+  await wrapper.get('select[placeholder="请选择预设模板或自定义"]').setValue('TLS客户端证书模板');
+  expect(purposeSelect().element.value).toBe('TLS_CLIENT');
+  await purposeSelect().setValue('TLS_ENC');
+  await wrapper.get('input[placeholder="请输入模板名称"]').setValue('邮件系统设备模板');
+  await wrapper
+    .findAll('button')
+    .find((button) => button.text() === '添加字段')!
+    .trigger('click');
+  await wrapper.get('.rdn-item select').setValue('commonName');
+  await wrapper
+    .findAll('button')
+    .find((button) => button.text() === '添加扩展')!
+    .trigger('click');
+  await wrapper.get('.extension-item select').setValue('KeyUsage');
+  await wrapper
+    .findAll('.keyusage-checkbox-item')
+    .find((row) => row.text().includes('密钥加密'))!
+    .get('input')
+    .setValue(true);
+  await save();
+  expect(saveProfile).toHaveBeenCalledTimes(1);
+  const created = vi.mocked(saveProfile).mock.calls[0][0].co;
+  expect(created.name).toBe('邮件系统设备模板');
+  expect(JSON.parse(created.conf!).metadata.purpose).toBe('TLS_ENC');
+});
+
+it('uses the fixed CA purpose even when legacy metadata or the profile name suggests a different use', async () => {
+  const data = fixture('10y', true);
+  const conf = JSON.parse(data.conf);
+  conf.metadata = { purpose: 'TLS_SERVER' };
+  await open({ ...data, name: 'OCSP 根证书', conf: JSON.stringify(conf) });
+  expect(purposeSelect().element.value).toBe('RootCA');
+  expect(purposeSelect().element.disabled).toBe(true);
+  await save();
+  expect(savedConf().metadata.purpose).toBe('RootCA');
+});
+
+it('shows and saves legacy SAN mapping targets using the same names as the extension options', async () => {
+  const data = fixture();
+  const conf = JSON.parse(data.conf);
+  conf.subjectToSubjectAltNames = ['RFC822Name', 'dNSName', 'iPAddress'].map((target) => ({ source: conf.subject[0].type, target }));
+  data.conf = JSON.stringify(conf);
+  await open(data);
+
+  const selected = wrapper.findAll('.mapping-item').map((item) => item.findAll('select')[1].element.selectedOptions[0].text);
+  expect(selected).toEqual(['电子邮件地址', 'DNS 名称', 'IP地址']);
+  await save();
+  expect(savedConf().subjectToSubjectAltNames).toEqual(
+    ['rfc822Name', 'DNSName', 'IPAddress'].map((target) => ({ source: conf.subject[0].type, target }))
+  );
+});
 
 describe('editable CA maximum validity', () => {
   it('round-trips an existing 10-year email limit instead of applying the old 730-day ceiling', async () => {
@@ -163,13 +288,13 @@ describe('editable CA maximum validity', () => {
     await save();
     const validity = savedConf().validity;
     wrapper.unmount();
-    await open(validity);
+    await open(fixture(validity));
     expect((wrapper.get('.validity-input-group input').element as HTMLInputElement).value).toBe('20');
     expect(wrapper.text()).toContain('最大有效期为 20 年');
   });
 
   it('accepts a 50-year root template and a day-based duration above the former input ceiling', async () => {
-    await open('50y', true);
+    await open(fixture('50y', true));
     await save();
     expect(savedConf().validity).toBe('50y');
     vi.mocked(modifyProfile).mockClear();
@@ -180,7 +305,7 @@ describe('editable CA maximum validity', () => {
   });
 
   it('preserves legacy minute-based limits and keeps the amount when changing units', async () => {
-    await open('12m');
+    await open(fixture('12m'));
     expect(wrapper.text()).toContain('最大有效期为 12 分钟');
     expect(wrapper.findAll('.validity-input-group option').map((option) => option.text())).not.toContain('月');
     await save();
@@ -192,7 +317,7 @@ describe('editable CA maximum validity', () => {
   });
 
   it('keeps the selected unit while the amount is cleared and entered again', async () => {
-    await open('21900d');
+    await open(fixture('21900d'));
     await wrapper.get('.validity-input-group input').setValue('');
     expect((wrapper.get('.validity-input-group select').element as HTMLSelectElement).value).toBe('d');
     await wrapper.get('.validity-input-group input').setValue('3650');
@@ -208,4 +333,98 @@ describe('editable CA maximum validity', () => {
     expect(saveProfile).not.toHaveBeenCalled();
     expect(vi.mocked(ElMessage.warning).mock.calls.length + vi.mocked(ElMessage.error).mock.calls.length).toBeGreaterThan(0);
   });
+});
+
+describe('TLS server profile extended key usage', () => {
+  it.each([false, true])('requires server authentication to be mandatory before saving (required: %s)', async (required) => {
+    await open(tlsServerFixture(required));
+    await save();
+
+    if (required) {
+      const savedEku = savedConf().extensions.find((ext: any) => ext.type.oid === '2.5.29.37');
+      expect(savedEku.extendedKeyUsage.usages).toMatchObject([
+        { oid: '1.3.6.1.5.5.7.3.1', required: true },
+        { oid: '1.3.6.1.5.5.7.3.2', required: false }
+      ]);
+    } else {
+      expect(wrapper.text()).toContain('请将 服务器身份验证 设为必选');
+      expect(modifyProfile).not.toHaveBeenCalled();
+    }
+  });
+});
+
+it('shows all KU and EKU choices and restores required flags for reselected legacy usages', async () => {
+  const data = tlsServerFixture();
+  const conf = JSON.parse(data.conf);
+  const privateOid = '1.3.6.1.4.1.55555.1';
+  conf.extensions[0].keyUsage.usages.push({ value: 'nonRepudiation', required: false }, { value: 'contentCommitment', required: true });
+  conf.extensions[1].extendedKeyUsage.usages.push({ oid: privateOid, required: true });
+  data.conf = JSON.stringify(conf);
+  await open(data);
+
+  const rows = () => wrapper.findAll('.keyusage-grid .keyusage-checkbox-item');
+  const row = (label: string) => rows().find((item) => item.find('label').text() === label)!;
+  expect(rows()).toHaveLength(9 + 10 + 1);
+  expect(row('不可否认性').text()).toContain('推荐');
+  expect(row('证书签名').text()).not.toContain('推荐');
+  expect(row('服务器身份验证').text()).toContain('推荐');
+  expect(row('代码签名').text()).not.toContain('推荐');
+  for (const label of ['不可否认性', privateOid]) {
+    const inputs = () => row(label).findAll<HTMLInputElement>('input');
+    expect(inputs()[1].element.checked).toBe(true);
+    await inputs()[0].setValue(false);
+    expect(inputs()[1].element.disabled).toBe(true);
+    await inputs()[0].setValue(true);
+    expect(inputs()[1].element.checked).toBe(true);
+  }
+  await row('代码签名').get('input').setValue(true);
+  await save();
+  const saved = savedConf();
+  expect(saved.extensions[0].keyUsage.usages.map(({ value, required }) => [value, required])).toEqual([
+    ['digitalSignature', true],
+    ['nonRepudiation', true]
+  ]);
+  expect(saved.extensions[1].extendedKeyUsage.usages).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ oid: privateOid, required: true }),
+      expect.objectContaining({ oid: '1.3.6.1.5.5.7.3.3', required: false })
+    ])
+  );
+  wrapper.unmount();
+  await open({ ...data, conf: JSON.stringify(saved) });
+  expect(
+    row(privateOid)
+      .findAll<HTMLInputElement>('input')
+      .every((input) => input.element.checked)
+  ).toBe(true);
+  expect(row('代码签名').get<HTMLInputElement>('input').element.checked).toBe(true);
+});
+
+it('shows all EKUs without recommendations for a root CA template', async () => {
+  const data = fixture('10y', true);
+  const conf = JSON.parse(data.conf);
+  conf.extensions.push({ type: 'ExtendedKeyUsage', extendedKeyUsage: { usages: [] } });
+  await open({ ...data, conf: JSON.stringify(conf) });
+  const grid = wrapper.findAll('.keyusage-grid').find((item) => item.text().includes('服务器身份验证'))!;
+  expect(grid.findAll('.keyusage-checkbox-item')).toHaveLength(10);
+  expect(grid.text()).not.toContain('推荐');
+});
+
+it('lets TLS server profiles select and require non-repudiation', async () => {
+  await open(tlsServerFixture());
+  const usage = wrapper.findAll('.keyusage-grid .keyusage-checkbox-item').find((item) => item.text().includes('不可否认性'));
+  expect(usage).toBeDefined();
+  const [allowed, required] = usage!.findAll<HTMLInputElement>('input[type="checkbox"]');
+  expect(required.element.disabled).toBe(true);
+
+  await allowed.setValue(true);
+  expect(required.element.disabled).toBe(false);
+  await required.setValue(true);
+  await save();
+
+  const savedKu = savedConf().extensions.find((ext: any) => ext.type.oid === '2.5.29.15');
+  expect(savedKu.keyUsage.usages).toMatchObject([
+    { value: 'digitalSignature', required: true },
+    { value: 'nonRepudiation', required: true }
+  ]);
 });

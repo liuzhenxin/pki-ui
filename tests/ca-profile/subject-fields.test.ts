@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils';
 import { defineComponent, h } from 'vue';
-import { ElForm, ElFormItem, ElMessage } from 'element-plus';
+import { ElCheckbox, ElCheckboxGroup, ElForm, ElFormItem, ElMessage } from 'element-plus';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CaProfileForm from '@/views/ca/profile/form.vue';
 import RaProfileForm from '@/views/ra/profile/form.vue';
@@ -57,24 +57,28 @@ const NumberInput = defineComponent({
 let wrapper: ReturnType<typeof mount>;
 let component = CaProfileForm;
 let subject: Array<{ type: string | { oid?: string; description?: string }; minOccurs: number; maxOccurs: number }> = [];
-async function open(name = '通用证书模板') {
+async function open(name = '通用证书模板', san?: { type: string | { oid: string; description?: string }; modes: string[] }, purpose?: string) {
   const profile = {
     id: '10',
     name,
     type: 'EndEntity',
     conf: JSON.stringify({
+      metadata: { purpose },
       certLevel: 'EndEntity',
       validity: '1y',
       subject,
       keyAlgorithms: ['RSA-2048'],
       signatureAlgorithms: ['SHA256withRSA'],
-      extensions: [{ type: { oid: '2.5.29.15', description: 'KeyUsage' }, keyUsage: { usages: [{ value: 'digitalSignature', required: true }] } }]
+      extensions: [
+        { type: { oid: '2.5.29.15', description: 'KeyUsage' }, keyUsage: { usages: [{ value: 'digitalSignature', required: true }] } },
+        ...(san ? [{ type: san.type, subjectAltName: { modes: san.modes } }] : [])
+      ]
     })
   };
   vi.mocked(getProfile).mockResolvedValue({ data: profile } as any);
   wrapper = mount(component, {
     global: {
-      components: { ElForm, ElFormItem },
+      components: { ElCheckbox, ElCheckboxGroup, ElForm, ElFormItem },
       stubs: {
         ElCard: slotStub,
         ElRow: slotStub,
@@ -89,8 +93,6 @@ async function open(name = '通用证书模板') {
         ElIcon: true,
         ElDivider: true,
         ElInput: true,
-        ElCheckboxGroup: true,
-        ElCheckbox: true,
         ElCheckboxButton: true,
         ElEmpty: true,
         ElInputNumber: NumberInput,
@@ -131,6 +133,65 @@ afterEach(() => wrapper?.unmount());
 
 const dc = (description = 'DC') => ({ type: { oid: '0.9.2342.19200300.100.1.25', description }, minOccurs: 1, maxOccurs: 1 });
 
+it('keeps every CA SAN option visible when the template has no recommendations, including a saved legacy mode', async () => {
+  component = CaProfileForm;
+  await open('OCSP', { type: 'SubjectAlternativeName', modes: ['URI', 'uniformResourceIdentifier', 'x400Address'] });
+  const group = wrapper.findAll('.keyusage-grid').find((grid) => grid.text().includes('DNS 名称'))!;
+  const labels = group.findAll('label');
+  expect(labels.map((label) => label.text())).toEqual([
+    '电子邮件地址',
+    'DNS 名称',
+    '目录名称',
+    'EDI参与方名称',
+    'URI',
+    'IP地址',
+    '注册ID',
+    '其他名称',
+    'x400Address'
+  ]);
+  expect(group.text()).not.toContain('推荐');
+  expect(labels.find((label) => label.text() === 'URI')!.get<HTMLInputElement>('input').element.checked).toBe(true);
+  const legacy = () =>
+    group
+      .findAll('label')
+      .find((label) => label.text() === 'x400Address')!
+      .get<HTMLInputElement>('input');
+  expect(legacy().element.checked).toBe(true);
+  await legacy().setValue(false);
+  await legacy().setValue(true);
+  expect(legacy().element.checked).toBe(true);
+});
+
+it.each(['dropdown', 'shortcut'])('restores the saved custom subject rule through the CA %s', async (entry) => {
+  component = CaProfileForm;
+  const type = { oid: '1.3.6.1.4.1.99999.42', description: '企业内部编号' };
+  const custom = { type, minOccurs: 0, maxOccurs: 3, regex: '[A-Z]+', printableString: true };
+  subject = [dc(), { type: 'commonName', minOccurs: 1, maxOccurs: 1 }, custom];
+  await open('自定义模板');
+  const rows = () => wrapper.findAll('.rdn-item');
+  await rows()[2]
+    .findAll('button')
+    .find((button) => button.text() === '删除')!
+    .trigger('click');
+  expect(rows()).toHaveLength(2);
+  if (entry === 'dropdown') {
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '添加字段')!
+      .trigger('click');
+    await rows()[2].get('select').setValue(type.oid);
+  } else {
+    await wrapper
+      .get('.quick-add-section')
+      .findAll('button')
+      .find((button) => button.text().includes(type.oid))!
+      .trigger('click');
+  }
+  expect(rows()[2].get('.rdn-title').text()).toBe(type.description);
+  await save();
+  expect(savedConf().subject[2]).toEqual(custom);
+});
+
 describe.each([
   ['CA', CaProfileForm],
   ['RA', RaProfileForm]
@@ -140,9 +201,50 @@ describe.each([
     subject = [{ type: { oid: '2.5.4.3', description: 'CN' }, minOccurs: 1, maxOccurs: 1 }];
   });
 
+  it('preserves the saved CA template purpose when updating subject fields', async () => {
+    await open('通用证书模板', undefined, 'DEFAULT');
+    await save();
+    expect(savedConf().metadata.purpose).toBe('DEFAULT');
+  });
+
+  it.each([
+    { type: 'subjectAlternativeName', modes: ['dNSName', 'iPAddress', 'RFC822Name'] },
+    { type: { oid: '2.5.29.17' }, modes: ['DNSName', 'dNSName', 'IPAddress', 'iPAddress', 'rfc822Name', 'RFC822Name'] }
+  ])('loads and saves SAN aliases in $type', async ({ type, modes }) => {
+    await open('通用证书模板', { type, modes });
+    const checkbox = (label: string) => {
+      const matches = wrapper.findAll('label.el-checkbox').filter((item) => item.text().startsWith(label));
+      expect(matches.map((item) => item.text())).toEqual([label]);
+      return matches[0].get<HTMLInputElement>('input[type="checkbox"]');
+    };
+    const dns = checkbox('DNS 名称');
+    const ip = checkbox('IP地址');
+    expect(dns.element.checked).toBe(true);
+    expect(ip.element.checked).toBe(true);
+
+    expect(checkbox('电子邮件地址').element.checked).toBe(true);
+    expect(wrapper.findAll('label.el-checkbox').some((item) => /RFC822|DNS名称|标准/.test(item.text()))).toBe(false);
+
+    await save();
+    const savedSanModes = () => savedConf().extensions.find((ext: any) => ext.type.oid === '2.5.29.17').subjectAltName.modes;
+    expect(savedSanModes()).toEqual(['DNSName', 'IPAddress', 'rfc822Name']);
+
+    vi.mocked(modifyProfile).mockClear();
+    await dns.setValue(false);
+    await save();
+    const savedModes = savedSanModes();
+    expect(savedModes).toEqual(['IPAddress', 'rfc822Name']);
+
+    wrapper.unmount();
+    await open('通用证书模板', { type, modes: savedModes });
+    expect(checkbox('DNS 名称').element.checked).toBe(false);
+    expect(checkbox('IP地址').element.checked).toBe(true);
+    expect(checkbox('电子邮件地址').element.checked).toBe(true);
+  });
+
   it('does not append the same DC field twice through quick add', async () => {
     await open();
-    const button = wrapper.findAll('.quick-add-section .quick-tag').find((item) => item.text() === '域名组件(DC)')!;
+    const button = wrapper.findAll('.quick-add-section .quick-tag').find((item) => item.text().startsWith('域名组件(DC)'))!;
     await button.trigger('click');
     await button.trigger('click');
     expect(wrapper.findAll('.rdn-item')).toHaveLength(2);
@@ -177,7 +279,7 @@ describe.each([
     expect(rdn.get('.rdn-title').text()).toBe('邮政地址');
     expect(rdn.get('option[value="postalAddress"]').text()).toBe('邮政地址 (2.5.4.16)');
     expect(rdn.get('select').element.value).toBe('postalAddress');
-    expect(wrapper.findAll('.rdn-item')[0].find('option[value="postalAddress"]').exists()).toBe(false);
+    expect(wrapper.findAll('.rdn-item')[0].find('option[value="postalAddress"]').exists()).toBe(formComponent === CaProfileForm);
   });
 
   it('preserves the OID and description of an existing custom field when saved', async () => {

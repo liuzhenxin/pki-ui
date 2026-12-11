@@ -88,7 +88,9 @@
             <el-table-column label="源字段">
               <template #default="{ row }"> {{ formatSubjectTypeLabel(getSubjectTypeDisplay(row.source)) || '-' }} </template>
             </el-table-column>
-            <el-table-column prop="target" label="目标类型" />
+            <el-table-column label="目标类型">
+              <template #default="{ row }">{{ subjectAltNameModeLabel(row.target) }}</template>
+            </el-table-column>
           </el-table>
         </div>
       </el-tab-pane>
@@ -154,7 +156,9 @@
               </el-descriptions-item>
 
               <el-descriptions-item v-if="ext.subjectAltName" label="主体备用名称模式">
-                <el-tag v-for="mode in ext.subjectAltName.modes || []" :key="mode" class="mr-1" size="small" type="info">{{ mode }}</el-tag>
+                <el-tag v-for="mode in normalizeSubjectAltNameModes(ext.subjectAltName.modes)" :key="mode" class="mr-1" size="small" type="info">
+                  {{ subjectAltNameModeLabel(mode) }}
+                </el-tag>
               </el-descriptions-item>
 
               <el-descriptions-item v-if="ext.tlsFeature" label="TLS Feature">
@@ -233,6 +237,7 @@
 import { PropType, computed } from 'vue';
 import { InfoFilled, User, Connection } from '@element-plus/icons-vue';
 import { parseKeyAlgorithms } from '@/utils/json';
+import { normalizeSubjectAltNameModes, subjectAltNameModeLabel } from '@/utils/ca/profile-san';
 import { formatSubjectTypeLabel, getSubjectTypeDisplay } from '@/utils/ca/profile-subject';
 
 const props = defineProps({
