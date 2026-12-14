@@ -6,12 +6,103 @@ import ts from 'typescript';
 import * as vue from 'vue';
 import { employeeCertLedgerPath } from '../src/utils/fawvwEmployeeNavigation';
 import * as certificateSubject from '../src/utils/raCertificateSubject';
+import * as issueExtensions from '../src/utils/raIssueExtensions';
+import * as certUsage from '../src/utils/raCertUsage';
 import * as issueValidity from '../src/utils/raIssueValidity';
 
 test.use({ channel: process.env.PLAYWRIGHT_CHANNEL });
 
 const submittedBatchNo = '11111111-1111-4111-8111-111111111111';
 const mixedBatchNo = '22222222-2222-4222-8222-222222222222';
+const boundScheme = { id: 'bound', profileId: '7', enabled: true, email: { type: 'MIXED' } };
+
+test('distribution template editor keeps DingTalk visible with TEXT and shows linkage only for two enabled channels', async ({ page }) => {
+  const source = readFileSync(new URL('../src/views/ra/employee-cert/index.vue', import.meta.url), 'utf8');
+  const formStart = source.indexOf('<el-form :model="schemeForm"');
+  const template = source.slice(formStart, source.indexOf('</el-form>', formStart) + '</el-form>'.length);
+  const { descriptor } = parse(source);
+  const style = compileStyle({ filename: 'index.vue', id: 'scheme-controls', source: descriptor.styles[0].content, scoped: true });
+  expect(style.errors).toEqual([]);
+  const modules = new URL('../node_modules/', import.meta.url);
+  await page.setContent('<div id="app"></div>');
+  await page.addStyleTag({ path: fileURLToPath(new URL('element-plus/dist/index.css', modules)) });
+  await page.addStyleTag({ content: style.code });
+  for (const path of ['vue/dist/vue.global.prod.js', 'element-plus/dist/index.full.min.js']) {
+    await page.addScriptTag({ path: fileURLToPath(new URL(path, modules)) });
+  }
+  await page.addScriptTag({ content: `
+    Vue.createApp({
+      __scopeId: 'data-v-scheme-controls',
+      template: ${JSON.stringify(template)},
+      data: () => ({ schemeForm: { name: '邮件证书', profileId: '7', emailEnabled: true, dingtalkEnabled: true,
+        linked: true, email: { type: 'TEXT' }, dingtalk: { type: 'text', title: '原钉钉标题' } },
+        availableDistributionProfiles: [], schemeNewFiles: [], certificateScheme: true, mixedScheme: false })
+    }).use(ElementPlus).mount('#app');
+  ` });
+  const switches = page.getByRole('switch');
+  const switchControls = page.locator('.distribution-channel-switches .el-switch');
+  await expect(switches).toHaveCount(3);
+  const positions = await switches.evaluateAll((items) => items.map((item) => Math.round(item.closest('.el-switch')!.getBoundingClientRect().top)));
+  expect(new Set(positions).size).toBe(1);
+  await expect(page.getByText('钉钉模板', { exact: true })).toBeVisible();
+  await expect(page.getByText('证书包名称', { exact: true })).toBeVisible();
+  await switchControls.nth(0).click();
+  await expect(switches).toHaveCount(2);
+  await switchControls.nth(1).click();
+  await expect(switches).toHaveCount(2);
+  await switchControls.nth(0).click();
+  await expect(switches).toHaveCount(2);
+  await switchControls.nth(1).click();
+  await expect(switches).toHaveCount(3);
+  await expect(page.getByText('钉钉标题', { exact: true }).locator('..').getByRole('textbox')).toHaveValue('原钉钉标题');
+});
+
+test('distribution summary keeps its label width with long recipient data', async ({ page }) => {
+  const filename = 'DistributionDialog.vue';
+  const { descriptor } = parse(readFileSync(new URL(`../src/views/ra/employee-cert/${filename}`, import.meta.url), 'utf8'));
+  const summaryEnd = '</el-descriptions>';
+  const template = descriptor.template!.content.split(summaryEnd)[0] + summaryEnd + '</el-dialog>';
+  const id = 'distribution-summary-test';
+  const style = compileStyle({ filename, id, source: descriptor.styles[0].content, scoped: true });
+  expect(style.errors).toEqual([]);
+
+  const modules = new URL('../node_modules/', import.meta.url);
+  await page.setContent('<div id="app"></div>');
+  await page.addStyleTag({ path: fileURLToPath(new URL('element-plus/dist/index.css', modules)) });
+  await page.addStyleTag({ content: style.code });
+  for (const file of ['vue/dist/vue.global.prod.js', 'element-plus/dist/index.full.min.js']) {
+    await page.addScriptTag({ path: fileURLToPath(new URL(file, modules)) });
+  }
+  await page.addScriptTag({ content: `
+    const summary = Vue.createApp({
+      __scopeId: 'data-v-${id}',
+      template: ${JSON.stringify(template)},
+      data: () => ({ visible: true, noticeMode: false, retryOnly: false, messageType: 'MIXED',
+        submitting: false, loading: false, singleChannelLabel: '', certificateChannel: 'BOTH',
+        target: '张三', options: { count: 1, recipients: [{ name: '张三', domainAccount: 'zhang.san' }] } })
+    }).use(ElementPlus).mount('#app');
+    window.setLongRecipient = () => {
+      summary.target = 'Hromadko Ales（ales.hromadko）';
+      summary.options.recipients[0].email = 'ales.hromadko@very-long-department-name.faw-vw.com';
+    };
+  ` });
+
+  const labels = page.locator('.distribution-summary .summary-label');
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 750 });
+    if (width === 390) {
+      await page.evaluate(() => Reflect.get(window, 'setLongRecipient')());
+      await expect(page.locator('.recipient-list')).toContainText('ales.hromadko@');
+    }
+    await expect(labels).toHaveText(['发送对象', '发送用户', '证书数量', '发送渠道']);
+    expect(await labels.evaluateAll((items) => items.map((label) => ({
+      width: Math.round(label.parentElement!.getBoundingClientRect().width),
+      fullText: label.getAttribute('title') === label.textContent,
+      fits: label.scrollWidth === label.clientWidth && getComputedStyle(label).whiteSpace === 'nowrap',
+      ellipsis: getComputedStyle(label).textOverflow
+    })))).toEqual(Array(4).fill({ width: 96, fullText: true, fits: true, ellipsis: 'ellipsis' }));
+  }
+});
 
 test('employee certificate filters and search buttons align at desktop and narrow widths', async ({ page }) => {
   const filename = 'employee-cert/index.vue';
@@ -110,6 +201,7 @@ function harness(overrides: Record<string, unknown> = {}, permissions?: string[]
   new Function('require', 'exports', apiScript)(() => ({}), apiModule.exports);
   const api = new Proxy({
     canDistributeEmployeeCert: apiModule.exports.canDistributeEmployeeCert,
+    listEmployeeDistributionSchemes: async () => ({ data: { schemes: [boundScheme] } }),
     distributeEmployeeCert: async () => ({ data: { distributionStatus: 'SENDING' } }),
     pageEmployeeCerts: async (query: any) => {
       queries.push(query);
@@ -371,9 +463,11 @@ test('submitting a distribution opens the unfiltered list and details open on de
     distributionStatus: 'PENDING',
     issueStatus: 'ISSUED',
     raCertId: 1,
+    effectiveProfileId: '7',
     certStatus: 'VALID'
   };
   const second = { ...first, id: 2, taskNo: 'EC-002' };
+  await h.page.loadDistributionSchemes();
   const selections: any[] = [];
   h.page.distributionDialog.value = { open: (selection: any, description: string, taskNo?: string) => selections.push({ selection, taskNo }) };
   h.page.distribute(first, 'BOTH');
@@ -551,6 +645,34 @@ test('production task preserves distribution only for roles authorized to send w
   }
 });
 
+test('bulk ledger actions require the same profile and AD requires distinct accounts', async () => {
+  const { page, stop } = harness();
+  await page.loadDistributionSchemes();
+  const opened: unknown[] = [];
+  page.distributionDialog.value = { open: (selection: unknown) => opened.push(selection) };
+  const row = { id: 1, effectiveProfileId: '7', adDomainAccount: 'employee', adUploadEligible: true,
+    certStatus: 'VALID', issueStatus: 'ISSUED', raCertId: 1 };
+  page.selectedRows.value = [row, { ...row, id: 2, effectiveProfileId: '8' }];
+  expect(page.differentProfiles.value).toBe(true);
+  expect(page.adUploadBlockReason.value).toBe('请选择同一个证书模板的证书进行操作');
+  page.distributeSelected();
+  expect(opened).toEqual([]);
+
+  page.selectedRows.value = [row, { ...row, id: 2 }];
+  expect(page.differentProfiles.value).toBe(false);
+  expect(page.adUploadBlockReason.value).toBe('所选证书中存在相同域账号，请重新选择');
+  page.distributeSelected();
+  expect(opened).toEqual([{ ids: [1, 2], freshBatch: true }]);
+
+  page.selectedRows.value = [row, { ...row, id: 2, adDomainAccount: 'other' }];
+  expect(page.adUploadSelectionReady.value).toBe(true);
+  page.selectedRows.value = [row];
+  expect(page.adUploadSelectionReady.value).toBe(true);
+  page.selectedRows.value = [];
+  expect(page.adUploadSelectionReady.value).toBe(false);
+  stop();
+});
+
 test('AD batch queues only eligible certificates after confirmation and displays its actual result', async () => {
   const requests: number[][] = [];
   const queries: Record<string, unknown>[] = [];
@@ -627,9 +749,10 @@ test('AD retry only queues failed records in the current batch and refreshes pro
 
 test('distribution submission is tracked without claiming completed delivery', async () => {
   const h = harness();
+  await h.page.loadDistributionSchemes();
   const selections: any[] = [];
   h.page.distributionDialog.value = { open: (selection: any) => selections.push(selection) };
-  const row = { id: 1, employeeName: 'Employee', distributionStatus: 'SENT', issueStatus: 'ISSUED', raCertId: 1, certStatus: 'VALID' };
+  const row = { id: 1, employeeName: 'Employee', distributionStatus: 'SENT', issueStatus: 'ISSUED', raCertId: 1, certStatus: 'VALID', effectiveProfileId: '7' };
   h.page.distribute(row, 'BOTH');
   h.page.distribute(row, 'EMAIL');
   h.page.distribute(row, 'DINGTALK');
@@ -729,6 +852,26 @@ test('ledger remembers password visibility after reload and fetches only current
   reopened.stop();
 });
 
+test('distribution template choices keep source order and only show a historical binding in its own edit', async () => {
+  const profiles = [{ id: '4', name: '同名模板' }, { id: '2', name: '已绑定' }, { id: '3', name: '同名模板' }];
+  const boundProfiles = [{ id: '5', name: '历史绑定' }];
+  const active = { ...boundScheme, profileId: '2' };
+  const historical = { ...boundScheme, id: 'historical', profileId: '5' };
+  const { page, stop } = harness({
+    listEmployeeDistributionSchemes: async () => ({ data: { schemes: [active, historical], profiles, boundProfiles } })
+  });
+  await page.loadDistributionSchemes();
+  page.editScheme();
+  expect(page.availableDistributionProfiles.value.map(({ id }) => id)).toEqual(['4', '3']);
+  page.editScheme(active);
+  expect(page.schemeForm.value.profileId).toBe('2');
+  expect(page.availableDistributionProfiles.value.map(({ id }) => id)).toEqual(['4', '2', '3']);
+  page.editScheme(historical);
+  expect(page.schemeForm.value.profileId).toBe('5');
+  expect(page.availableDistributionProfiles.value.map(({ id }) => id)).toEqual(['4', '3', '5']);
+  stop();
+});
+
 test('distribution templates can save pure text and delete only after confirmation', async () => {
   const text = { id: 'text', name: '业务通知', profileId: '0', revision: 'current', enabled: true,
     email: { type: 'TEXT', title: 'Notice', body: 'Body' } };
@@ -821,9 +964,10 @@ test('ledger signing template stays applied across pages and resets without chan
 
 test('ledger status blocks single and batch channels and sends the selected search filter', async () => {
   const { page, queries, stop } = harness();
+  await page.loadDistributionSchemes();
   const selections: any[] = [];
   page.distributionDialog.value = { open: (selection: any) => selections.push(selection) };
-  const row = { id: 1, employeeName: 'Employee', distributionStatus: 'PENDING', issueStatus: 'ISSUED', raCertId: 1 };
+  const row = { id: 1, employeeName: 'Employee', distributionStatus: 'PENDING', issueStatus: 'ISSUED', raCertId: 1, effectiveProfileId: '7' };
   for (const certStatus of ['EXPIRED', 'EXPIRING', 'REVOKED', 'NOT_YET_VALID', 'UNKNOWN', 'ARCHIVED']) {
     const invalid = { ...row, certStatus };
     for (const channel of ['BOTH', 'EMAIL', 'DINGTALK']) page.distribute(invalid, channel);
@@ -844,6 +988,27 @@ test('ledger status blocks single and batch channels and sends the selected sear
   expect(page.queryParams.pageNum).toBe(1);
   await page.resetQuery();
   expect(queries.at(-1)).toMatchObject({ certStatus: '' });
+  stop();
+});
+
+test('ledger matches enabled distribution channels by effective profile and blocks unavailable actions', async () => {
+  const { page, stop } = harness();
+  const row = { id: 1, effectiveProfileId: '7', issueStatus: 'ISSUED', certStatus: 'VALID', raCertId: 1 };
+  page.selectedRows.value = [row];
+  expect(page.batchDistributionHint.value).toBe('未配置可用的分发模板');
+  await page.loadDistributionSchemes();
+  expect(page.distributionAvailability(row).label).toBe('邮件+钉钉分发（先邮件后钉钉）');
+  const configured = { ...boundScheme, certificateDistribution: true, email: { type: 'TEXT' } };
+  for (const [emailEnabled, dingtalkEnabled, linked, label] of [
+    [true, false, true, '邮件分发'],
+    [false, true, true, '钉钉分发'],
+    [true, true, false, '邮件+钉钉分发（独立发送）'],
+    [false, false, false, '未启用分发渠道']
+  ] as const) {
+    page.distributionSchemes.value = [{ ...configured, emailEnabled, dingtalkEnabled, linked }];
+    expect(page.distributionAvailability(row).label).toBe(label);
+    expect(page.batchDistributionHint.value).toBe(emailEnabled || dingtalkEnabled ? '' : '未启用分发渠道');
+  }
   stop();
 });
 
@@ -914,6 +1079,16 @@ function issueHarness(
       if (name === '@/utils/fawvwEmployeeNavigation') return { employeeCertLedgerPath };
       if (name === '@/utils/raCertificateSubject') return certificateSubject;
       if (name === '@/utils/raIssueValidity') return issueValidity;
+      if (name === '@/utils/raIssueExtensions') return issueExtensions;
+      if (name === '@/utils/raCertUsage') return certUsage;
+      if (name === '@/components/CertSubject/index.vue') return { typeMapping: {} };
+      if (name === '@/utils/raIssueSubject') {
+        const source = readFileSync(new URL('../src/utils/raIssueSubject.ts', import.meta.url), 'utf8');
+        const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+        const utility = { exports: {} };
+        new Function('require', 'exports', code)(() => ({ typeMapping: {} }), utility.exports);
+        return utility.exports;
+      }
       if (name === '@/api/ra/employeeCert') return {
         pageEmployeeCertTasks: async () => ({ data: { records: [], total: 0 } }),
         listEmployeeCertTaskProfiles: async () => ({ data: [] }),
@@ -921,12 +1096,67 @@ function issueHarness(
         ...api
       };
       return { default: {} };
-    }, module, module.exports, { info: () => {}, success: () => {} }, { confirm: async () => true },
+    }, module, module.exports, { info: () => {}, success: () => {}, warning: () => {} }, { confirm: async () => true },
     () => {}, vue.watch, vue.ref, vue.reactive, vue.computed
   );
   const setup = module.exports.default.setup({}, { expose: () => {} });
   return Object.assign(setup, { refreshOnReturn });
 }
+
+test('legacy import requires confirmation and submits the selected CA and profile IDs', async () => {
+  const source = readFileSync(new URL('../src/views/ra/employee-cert/LegacyCertificates.vue', import.meta.url), 'utf8');
+  const script = compileScript(parse(source).descriptor, { id: 'legacy-import-confirm' });
+  const code = ts.transpileModule(script.content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const calls: unknown[][] = [];
+  const file = new File(['test archive'], 'employee.zip');
+  const result = { token: 'test-token', eligible: 2 };
+  const allowed = [
+    { rootId: '9007199254740993', profileId: '11', rootName: 'CA 1', profileName: '同名模板', enabled: true, managed: false },
+    { rootId: '9007199254740995', profileId: '12', rootName: 'CA 2', profileName: '同名模板', enabled: true, managed: true }
+  ];
+  let profiles: unknown[] = [];
+  const module = { exports: {} as any };
+  new Function('require', 'module', 'exports', code)((name: string) => {
+    if (name === 'vue') return { ...vue, onMounted: () => {} };
+    if (name === '@/api/ra/employeeCert') return { listEmployeeEmailCertProfiles: async () => ({ data: profiles }) };
+    if (name === '@/api/ra/legacyEmployeeCert') return {
+      importLegacyEmployeeCerts: async (...args: unknown[]) => {
+        calls.push(args);
+        return { data: { imported: 2 } };
+      },
+      pageLegacyEmployeeCerts: async () => ({ data: { records: [], total: 0 } })
+    };
+    return {};
+  }, module, module.exports);
+  const state = module.exports.default.setup({}, { expose: () => {} });
+  state.archive.value = file;
+  state.preview.value = result;
+  await state.openImportConfirmation();
+  expect(state.profiles.value).toEqual([]);
+  await state.confirmImport();
+  expect(calls).toEqual([]);
+  expect(source).toContain('暂无可用证书模板，请先在员工加密证书模板准入中开启对应模板');
+  state.confirmationOpen.value = false;
+
+  profiles = [...allowed, { enabled: false }, { enabled: true, algorithmRestriction: '不可准入' }];
+  await state.openImportConfirmation();
+  expect(state.profiles.value).toEqual(allowed);
+  expect(state.confirmationOpen.value).toBe(true);
+  await state.confirmImport();
+  expect(calls).toEqual([]);
+  state.selectedProfileKey.value = state.profileKey(allowed[0]);
+  state.confirmationOpen.value = false;
+  await state.confirmImport();
+  expect(calls).toEqual([]);
+  expect(state.archive.value).toBe(file);
+  expect(state.preview.value).toEqual(result);
+  await state.openImportConfirmation();
+  expect(state.selectedProfileKey.value).toBe('');
+  state.selectedProfileKey.value = state.profileKey(allowed[0]);
+  await state.confirmImport();
+  expect(calls).toEqual([[file, result.token, allowed[0].rootId, allowed[0].profileId]]);
+  expect(state.confirmationOpen.value).toBe(false);
+});
 
 test('employee PFX default restores the selected length and symbols after reopening', async () => {
   const rule = { length: 12, uppercase: false, lowercase: true, digits: true, symbols: true };
@@ -1252,7 +1482,132 @@ test('employee task requires explicit CA and template selection and resets it wh
   expect(page.taskCaName(rootB)).toBe('CA B');
 });
 
+test('employee template admission keeps horizontal scrolling and the two right columns in view', async ({ page }) => {
+  const source = readFileSync(new URL('../src/views/ra/employee-cert/issue.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('<el-dialog v-model="profilePolicyOpen"');
+  const template = source.slice(start, source.indexOf('</el-dialog>', start) + '</el-dialog>'.length);
+  const modules = new URL('../node_modules/', import.meta.url);
+  await page.setContent('<div id="app"></div>');
+  await page.addStyleTag({ path: fileURLToPath(new URL('element-plus/dist/index.css', modules)) });
+  for (const path of ['vue/dist/vue.global.prod.js', 'element-plus/dist/index.full.min.js']) {
+    await page.addScriptTag({ path: fileURLToPath(new URL(path, modules)) });
+  }
+  await page.addScriptTag({ content: `
+    const profiles = Array.from({ length: 35 }, (_, id) => ({ rootName: 'CA', profileName: '模板 ' + id, enabled: true }));
+    Vue.createApp({
+      template: ${JSON.stringify(template)},
+      data: () => ({ profilePolicyOpen: true, creating: false, loadingIssuanceDefault: false, canEditProfilePolicy: true,
+        savingProfilePolicy: false, emailProfiles: profiles }),
+      methods: { templatePurpose: () => '-', openIssuanceDefaults() {}, saveProfilePolicy() {}, openCsrRule() {}, updateProfilePolicy() {} }
+    }).use(ElementPlus).mount('#app');
+  ` });
+  const table = page.locator('.el-dialog .el-table');
+  const scroll = table.locator('.el-scrollbar__wrap');
+  const horizontal = table.locator('.el-scrollbar__bar.is-horizontal');
+  for (const viewport of [{ width: 930, height: 740 }, { width: 690, height: 520 }]) {
+    await page.setViewportSize(viewport);
+    await expect.poll(async () => scroll.evaluate((node) => node.scrollHeight > node.clientHeight && node.scrollWidth > node.clientWidth)).toBe(true);
+    await table.hover();
+    const bar = await horizontal.boundingBox();
+    expect(bar).not.toBeNull();
+    expect(bar!.y + bar!.height).toBeLessThan(viewport.height);
+    const headers = table.getByRole('columnheader').filter({ hasText: /允许制作|证书管理/ });
+    await expect(headers).toHaveCount(2);
+    const before = await headers.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().x));
+    await scroll.evaluate((node) => { node.scrollLeft = node.scrollWidth; });
+    await expect.poll(() => scroll.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
+    expect(await scroll.evaluate((node) => node.scrollTop)).toBe(0);
+    const after = await headers.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().x));
+    after.forEach((x, index) => expect(Math.abs(x - before[index])).toBeLessThan(2));
+    await scroll.evaluate((node) => { node.scrollLeft = 0; });
+  }
+});
+
+test('employee CSR rule edits template attributes before admission and restores saved values', async ({ page: browser }) => {
+  const templateFiles = ['10-certprofile-smime.json', '07-certprofile-tls-c.json'];
+  for (const [index, filename] of templateFiles.entries()) {
+    const directory = process.env.FAWVW_CA_PROFILES;
+    const input = directory
+      ? JSON.parse(readFileSync(directory + '/' + filename, 'utf8'))
+      : { subject: { rdns: [{ type: 'commonName' }, { type: 'organizationalUnit', minOccurs: 0 }, { type: 'emailAddress', maxOccurs: 0 }] } };
+    const constraints = Array.isArray(input.subject) ? input.subject : input.subject.rdns;
+    constraints.push({ type: 'domainComponent', minOccurs: 0, maxOccurs: 2 });
+    let stored: unknown;
+    const page = issueHarness({
+      saveEmployeeEmailCertProfilePolicy: async (command: { csrRule: unknown }) => {
+        stored = JSON.parse(JSON.stringify(command.csrRule));
+        return { data: { ...profile, csrRule: stored } };
+      }
+    }, undefined, ['ra:employee-cert:template']);
+    const profile = { rootId: '1', profileId: String(index + 2), enabled: false, csrTemplate: input };
+    const source = readFileSync(new URL('../src/views/ra/employee-cert/issue.vue', import.meta.url), 'utf8');
+    expect(source).toContain('v-model="csrRuleOpen" title="修改制作规则"');
+    page.openCsrRule(profile);
+    expect(page.csrRuleOpen.value).toBe(true);
+    const types = page.csrSubjectItems.value.map(({ type }) => type);
+    expect(types).toContain('commonName');
+    expect(types).toContain('organizationalUnit');
+    expect(types).not.toContain('emailAddress');
+
+    const component = parse(readFileSync(new URL('../src/components/CertSubject/index.vue', import.meta.url), 'utf8')).descriptor;
+    const compiled = compileScript(component, { id: 'subject-occurrences', inlineTemplate: true });
+    const code = ts.transpileModule(compiled.content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const modules = new URL('../node_modules/', import.meta.url);
+    for (const expressionValues of [false, true]) {
+      await browser.goto('about:blank');
+      await browser.setContent('<div id="app"></div>');
+      await browser.addStyleTag({ path: fileURLToPath(new URL('element-plus/dist/index.css', modules)) });
+      for (const path of ['vue/dist/vue.global.prod.js', 'element-plus/dist/index.full.min.js']) {
+        await browser.addScriptTag({ path: fileURLToPath(new URL(path, modules)) });
+      }
+      await browser.addScriptTag({ content: `
+        const module = { exports: {} };
+        new Function('require', 'module', 'exports', ${JSON.stringify(code)})(() => Vue, module, module.exports);
+        const CertSubject = module.exports.default;
+        Vue.createApp({
+          components: { CertSubject },
+          template: '<el-form><CertSubject v-model="items" manage-occurrences :expression-values="expressionValues" /></el-form>',
+          data: () => ({ expressionValues: ${expressionValues}, items: ${JSON.stringify(page.csrSubjectItems.value)} })
+        }).use(ElementPlus).mount('#app');
+      ` });
+      const add = browser.getByRole('button', { name: '添加域名组件(DC)', exact: true });
+      await expect(browser.getByRole('button', { name: '添加通用名称(CN)' })).toHaveCount(0);
+      await expect(browser.getByRole('button', { name: '移除通用名称(CN)' })).toHaveCount(0);
+      await add.click();
+      await expect(add).toHaveCount(0);
+      await browser.getByRole('button', { name: '移除域名组件(DC)' }).last().click();
+      await expect(add).toBeVisible();
+    }
+    const commonName = '${employeeName}-${domainAccount}';
+    const orgUnit = 'FAW-${employeeNo}-${email}';
+    for (const field of page.csrSubjectItems.value) {
+      field.value = field.type === 'commonName' ? commonName : field.type === 'organizationalUnit' ? orgUnit : '固定值';
+    }
+    const dc = page.csrSubjectItems.value.find(({ type }) => type === 'domainComponent');
+    dc.value = 'faw-vw';
+    page.csrSubjectItems.value.push({ ...dc, value: '${domainAccount}' });
+    page.csrExtensionValues.value.ExtendedKeyUsage = 'emailProtection,1.3.6.1.5.5.7.3.2';
+    await page.saveCsrRule();
+    expect(profile.enabled).toBe(false);
+    expect(stored).toMatchObject({ subject: expect.arrayContaining([
+      { type: 'commonName', value: commonName },
+      { type: 'organizationalUnit', value: orgUnit },
+      { type: 'domainComponent', value: 'faw-vw' },
+      { type: 'domainComponent', value: '${domainAccount}' }
+    ]) });
+    expect(stored).toMatchObject({ extensions: [{ key: 'ExtendedKeyUsage', value: 'emailProtection,1.3.6.1.5.5.7.3.2' }] });
+    page.openCsrRule(profile);
+    expect(page.csrSubjectItems.value.filter((field) => field.value).map(({ originalType, value }) => ({ type: originalType, value })))
+      .toEqual(expect.arrayContaining((stored as { subject: unknown[] }).subject));
+  }
+});
+
 test('employee issuance defaults follow CA authorization and fill the request', async () => {
+  const source = readFileSync(new URL('../src/views/ra/employee-cert/issue.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('title="制作申请默认设置"');
+  const form = source.slice(start, source.indexOf('</el-form>', start));
+  expect([...form.matchAll(/<el-form-item label="([^"]+)"/g)].map((match) => match[1]))
+    .toEqual(['根证书', '证书模板', '密钥算法', '签发方式']);
   const rootA = '9007199254740993';
   const rootB = '9007199254740995';
   const profileA = '9007199254740997';
@@ -1299,29 +1654,29 @@ test('employee issuance defaults follow CA authorization and fill the request', 
   expect(page.form).toMatchObject(initial);
   page.openIssuanceDefaults();
   expect(page.issuanceDefaultDraft).toMatchObject(initial);
-  expect(page.draftSupportsRenewal.value).toBe(true);
+  page.issuanceDefaultDraft.issuanceMode = undefined;
+  expect(page.issuanceDefaultDraft.rootId).toBe(rootA);
+  expect(page.issuanceDefaultDraft.profileId).toBe(profileA);
+  expect(page.issuanceDefaultDraft.rsaKeySize).toBe(4096);
   page.issuanceDefaultDraft.rootId = rootB;
-  expect(page.issuanceDefaultDraft.profileId).toBe('');
   expect(page.defaultProfilesForCa.value).toEqual([other]);
   page.issuanceDefaultDraft.profileId = profileB;
-  expect(page.issuanceDefaultDraft.rsaKeySize).toBe(2048);
-  expect(page.issuanceDefaultDraft.issuanceMode).toBe('NEW');
-  expect(page.draftSupportsRenewal.value).toBe(false);
+  expect(page.issuanceDefaultDraft.rsaKeySize).toBeUndefined();
   await page.saveIssuanceDefault();
-  expect(saved).toEqual({ rootId: rootB, profileId: profileB, rsaKeySize: 2048, issuanceMode: 'NEW' });
-  expect(page.form).toMatchObject(saved as object);
+  expect(saved).toEqual({ rootId: rootB, profileId: profileB, rsaKeySize: undefined, issuanceMode: undefined });
+  expect(page.form).toMatchObject({ rootId: rootB, profileId: profileB, rsaKeySize: 2048, issuanceMode: 'NEW' });
 
   profiles = [safe, { ...other, enabled: false }];
   await page.loadEmailProfiles();
   expect(page.form.rootId).toBe('');
   expect(page.form.profileId).toBe('');
   page.openIssuanceDefaults();
-  expect(page.canSaveIssuanceDefault.value).toBeFalsy();
+  expect(page.issuanceDefaultDraft.rootId).toBe('');
   page.form.rootId = rootA;
   page.form.profileId = profileA;
   page.form.rsaKeySize = 4096;
   await page.saveIssuanceDefault(true);
-  expect(saved).toEqual({ issuanceMode: 'NEW' });
+  expect(saved).toEqual({});
   expect(page.form).toMatchObject({ rootId: '', profileId: '', rsaKeySize: undefined });
   page.form.rootId = rootA;
   page.form.profileId = profileA;
@@ -1473,6 +1828,9 @@ test('distribution includes uploaded attachments unless removed', async ({ page 
   const asset = (path: string) => fileURLToPath(new URL(`../node_modules/${path}`, import.meta.url));
   await page.setContent('<div id="app"></div>');
   await page.addStyleTag({ path: asset('element-plus/dist/index.css') });
+  const styles = compileStyle({ source: descriptor.styles[0].content, filename, id: 'attachment-switch', scoped: true });
+  expect(styles.errors).toEqual([]);
+  await page.addStyleTag({ content: styles.code });
   await page.addScriptTag({ path: asset('vue/dist/vue.global.prod.js') });
   await page.addScriptTag({ path: asset('element-plus/dist/index.full.min.js') });
   await page.addScriptTag({ content: `
@@ -1493,6 +1851,7 @@ test('distribution includes uploaded attachments unless removed', async ({ page 
       ${code}
       const Dialog=module.exports.default;
       Dialog.render=exports.render;
+      Dialog.__scopeId='data-v-attachment-switch';
       Vue.createApp({setup(){
         const dialog=Vue.ref();
         window.openDistribution=(nextType,mode)=>{
@@ -1567,6 +1926,17 @@ test('distribution includes uploaded attachments unless removed', async ({ page 
     const single = page.getByRole('dialog', { name: '证书分发 · ' + label });
     await expect(single.getByText(status, { exact: false })).toHaveCount(0);
     await expect(single.getByText('本次仅发送钉钉通知')).toHaveCount(channel === 'DINGTALK' ? 1 : 0);
+    if (channel === 'DINGTALK') {
+      const { left, gap } = await single.locator('.dingtalk-delivery-tip').evaluate((element) => {
+        const note = element.getBoundingClientRect();
+        const scheme = element.previousElementSibling!.getBoundingClientRect();
+        return { left: note.left - scheme.left, gap: note.top - scheme.bottom };
+      });
+      expect(left).toBeCloseTo(0, 0);
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThanOrEqual(4);
+      await expect(single.locator('.dingtalk-delivery-tip')).toHaveClass(/el-upload__tip/);
+    }
     await expect(single.getByText('邮件附件', { exact: true })).toHaveCount(channel === 'EMAIL' ? 1 : 0);
     await expect(single.getByText('guide.pdf')).toHaveCount(channel === 'EMAIL' ? 1 : 0);
     await single.getByRole('button', { name: '下一步' }).click();

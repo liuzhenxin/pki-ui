@@ -116,7 +116,7 @@
                 :loading="reminderSaving.has(row.id)" :disabled="!row.reminderEnabled && businessCertificateNoticeBlocked(row.notAfter)" @change="(value) => toggleReminder(row, !!value)" />
             </span>
             <CertRowAction label="查看详情" icon="View" @click="openDetail(row)" />
-            <CertRowAction v-if="row.sourceType === 'ISSUED' && row.sourceCertId" label="下载证书" icon="Download"
+            <CertRowAction label="下载证书" icon="Download"
               @command="(format) => downloadCertificate(row, format as 'cer' | 'pem' | 'p7b')">
               <template #dropdown>
                 <el-dropdown-menu>
@@ -153,17 +153,17 @@
           <el-input v-model="form.serialNumber" :readonly="!manualCertificate" clearable placeholder="请输入证书序列号" @change="lookupManualSerial()" />
         </el-form-item>
         <el-form-item label="证书主题">
-          <el-input v-model="form.subject" :readonly="!manualCertificate" type="textarea" :rows="2" placeholder="证书主题" />
+          <el-input v-model="form.subject" :readonly="certificateFieldsReadonly" type="textarea" :rows="2" placeholder="证书主题" />
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="颁发者">
-              <el-input v-model="form.issuer" :readonly="!manualCertificate" clearable placeholder="证书颁发者" />
+              <el-input v-model="form.issuer" :readonly="certificateFieldsReadonly" :clearable="!certificateFieldsReadonly" placeholder="证书颁发者" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="证书模板">
-              <el-input v-model="form.profileName" :readonly="!manualCertificate" clearable placeholder="证书模板名称" />
+              <el-input v-model="form.profileName" :readonly="certificateFieldsReadonly" :clearable="!certificateFieldsReadonly" placeholder="证书模板名称" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -284,7 +284,7 @@ import CertRowAction from '../components/CertRowAction.vue';
 import { notifyBusinessCertificates, setBusinessCertificateReminder } from '@/api/ra/businessNoticeSettings';
 import { businessCertificateValidity, confirmManualBusinessNotice, businessCertificateExpired, businessCertificateNoticeBlocked, confirmExpiredCertificateNotice } from '@/utils/businessCertificateNotice';
 import BusinessReminderResultTag from '../components/BusinessReminderResultTag.vue';
-import { getBusinessReminderResults, type BusinessReminderResult } from '@/api/ra/businessNoticeSettings';
+import { useBusinessReminderResults } from '../components/useBusinessReminderResults';
 import BusinessDeliveryLogs from '../components/BusinessDeliveryLogs.vue';
 import RaCertDetailDialog from '../components/RaCertDetailDialog.vue';
 import { pageRaCert, type RaCertSummary } from '@/api/ra/cert';
@@ -372,6 +372,9 @@ const form = reactive<Partial<IntranetCert>>(emptyForm());
 const manualCertificate = computed(() => form.sourceType === 'MANUAL');
 const matchedCertificate = ref<IntranetCertPrefill['cert']>();
 const certificateLookupLoading = ref(false);
+const certificateFieldsReadonly = computed(() =>
+  !manualCertificate.value || (form.id == null && (certificateLookupLoading.value || !!matchedCertificate.value))
+);
 let serialLookupRequest = 0;
 let checkedSerial: string | undefined;
 let originalSerial: string | undefined;
@@ -412,8 +415,9 @@ function queryPayload(): IntranetCertQuery {
   return { ...queryParams, notAfterStart: expiryRange.value?.[0], notAfterEnd: expiryRange.value?.[1] };
 }
 
-const reminderResults = ref<Record<string, BusinessReminderResult>>({});
-const reminderResultsFailed = ref(false);
+const { reminderResults, reminderResultsFailed, refreshReminderResults } = useBusinessReminderResults(
+  'intranet', () => rows.value.flatMap(row => row.id == null ? [] : [row.id])
+);
 
 let listVersion = 0;
 
@@ -424,16 +428,6 @@ async function loadList() {
     const page = unwrap<any>(await pageIntranetCerts(queryPayload()));
     if (version !== listVersion) return;
     rows.value = page.records || page.rows || [];
-    reminderResults.value = {};
-    reminderResultsFailed.value = false;
-    const noticeIds = rows.value.flatMap(row => row.id == null ? [] : [row.id]);
-    if (noticeIds.length) {
-      void getBusinessReminderResults('intranet', noticeIds).then(response => {
-        if (version === listVersion) reminderResults.value = response.data || {};
-      }).catch(() => {
-        if (version === listVersion) reminderResultsFailed.value = true;
-      });
-    }
     total.value = Number(page.total || 0);
   } finally {
     if (version === listVersion) loading.value = false;
@@ -495,6 +489,11 @@ async function openEdit(row: IntranetCert) {
 }
 
 function useMatchedCertificate(cert: IntranetCertPrefill['cert'], clearOldDates: boolean) {
+  if (form.id == null && manualCertificate.value && (cert || (clearOldDates && matchedCertificate.value))) {
+    form.subject = cert?.subject ?? '';
+    form.issuer = cert?.issuer ?? '';
+    form.profileName = cert?.profileName ?? '';
+  }
   if (cert?.notBefore) form.notBefore = cert.notBefore.replace('T', ' ');
   else if (clearOldDates && matchedCertificate.value?.notBefore) form.notBefore = '';
   if (cert?.notAfter) form.notAfter = cert.notAfter.replace('T', ' ');
@@ -584,7 +583,7 @@ async function openDetail(row: Pick<IntranetCert, 'id'>) {
 async function downloadCertificate(row: IntranetCert, format: 'cer' | 'pem' | 'p7b') {
   try {
     const response = await downloadIntranetCert(row.id!, format);
-    const blob = await certificateDownloadBlob(response, 'application/octet-stream');
+    const blob = await certificateDownloadBlob(response, 'application/octet-stream', 'RA_INTRANET_CERT_DOWNLOAD_');
     FileSaver.saveAs(blob, `${row.serialNumber.replace(/[^A-Za-z0-9_-]/g, '_')}.${format}`);
   } catch (error: any) {
     ElMessage.error(error?.message || '证书下载失败');
@@ -628,7 +627,7 @@ async function toggleReminder(row: IntranetCert, value: boolean) {
     await setBusinessCertificateReminder('intranet', id, value, send);
     row.reminderEnabled = value;
     ElMessage.success(value ? '已开启提醒' : '已关闭提醒');
-    if (send) void loadList();
+    if (send) void refreshReminderResults();
   } finally {
     reminderSaving.delete(id);
   }
@@ -641,7 +640,7 @@ async function sendNotice(row: IntranetCert) {
   try {
     const count = unwrap<number>(await notifyBusinessCertificates('intranet', [row.id]));
     ElMessage.info(count ? '通知已入队，发送结果请查看提醒结果' : '没有可发送的通知，请检查通知渠道和收件范围');
-    if (count) void loadList();
+    if (count) void refreshReminderResults();
   } finally {
     sendingNotice.value = false;
   }

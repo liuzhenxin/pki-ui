@@ -51,9 +51,10 @@ export function previewLegacyEmployeeCerts(file: File): Promise<Result<LegacyPre
   });
 }
 
-export function importLegacyEmployeeCerts(file: File, token: string): Promise<Result<LegacyImportResult>> {
+export function importLegacyEmployeeCerts(file: File, token: string, rootId: string | number, profileId: string | number): Promise<Result<LegacyImportResult>> {
   return request({
     url: endpoint + '/import',
+    params: { rootId, profileId },
     method: 'post',
     data: file,
     timeout: 120_000,

@@ -40,7 +40,7 @@
     </div>
 
     <ManagementFrame v-else class="portal-workspace" :class="{ hideSidebar: !portalSidebarVisible, openSidebar: portalSidebarVisible, 'portal-fixed-header': layout.fixedHeader }"
-      :style="portalThemeStyle" :sidebar-hidden="compactLedger" :has-tags-view="layout.tagsView">
+      :sidebar-hidden="compactLedger" :has-tags-view="layout.tagsView">
       <template #navigation>
         <div v-if="!compactLedger" class="sidebar-container portal-sidebar" :style="{ backgroundColor: layout.darkSidebar ? variables.menuBackground : variables.menuLightBackground }">
           <SidebarLogo v-if="layout.sidebarLogo" :collapse="!portalSidebarVisible" portal-title="证书统一管理"
@@ -82,11 +82,11 @@
             <el-dropdown trigger="click" @command="handleAccountCommand">
             <el-button text class="portal-account" aria-label="账户菜单" :title="access.domainAccount || undefined">
               <img :src="defaultAvatar" class="portal-user-avatar" alt="" />
+              <span class="portal-account-name">{{ accountName }}</span>
               <el-icon><CaretBottom /></el-icon>
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <li class="portal-account-label">{{ access.employeeName || access.domainAccount || '员工账号' }}</li>
                 <el-dropdown-item :icon="Setting" command="layout">布局设置</el-dropdown-item>
                 <el-dropdown-item :icon="SwitchButton" command="logout">退出登录</el-dropdown-item>
               </el-dropdown-menu>
@@ -171,7 +171,6 @@
 
     <el-drawer v-model="portalLayoutOpen" title="布局设置" size="min(300px, 92vw)" append-to-body>
       <el-form label-position="left">
-        <el-form-item label="主题色"><el-color-picker v-model="layout.theme" :predefine="['#409EFF', '#1890FF', '#13C2C2', '#52C41A', '#722ED1']" /></el-form-item>
         <el-form-item label="深色侧边栏"><el-switch v-model="layout.darkSidebar" /></el-form-item>
         <el-form-item label="显示侧栏"><el-switch v-model="portalSidebarVisible" :disabled="compactLedger" aria-label="显示侧栏" /></el-form-item>
         <el-form-item label="显示侧栏标识"><el-switch v-model="layout.sidebarLogo" /></el-form-item>
@@ -183,7 +182,7 @@
       </el-form>
     </el-drawer>
     <el-drawer v-model="portalMobileMenuOpen" title="证书统一管理" direction="ltr" size="min(260px, 80vw)" append-to-body>
-      <el-menu :default-active="portalSection" :style="portalThemeStyle" class="portal-mobile-menu" aria-label="移动端菜单" @select="changePortalSectionFromMobile">
+      <el-menu :default-active="portalSection" class="portal-mobile-menu" aria-label="移动端菜单" @select="changePortalSectionFromMobile">
         <el-menu-item index="records"><el-icon><Document /></el-icon>录入信息</el-menu-item>
         <el-menu-item index="todo"><el-icon><List /></el-icon>待办详情</el-menu-item>
       </el-menu>
@@ -229,14 +228,15 @@
           </el-col>
           <el-col :xs="24" :sm="12">
             <el-form-item label="生效时间" prop="notBefore">
-              <el-date-picker v-model="form.notBefore" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="请选择生效时间" style="width: 100%" />
+              <el-date-picker v-model="form.notBefore" type="datetime" format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss" placeholder="请选择生效时间" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
-            <el-form-item label="有效期止" prop="notAfter">
+            <el-form-item label="到期时间" prop="notAfter">
               <el-date-picker
                 v-model="form.notAfter"
                 type="datetime"
+                format="YYYY-MM-DD HH:mm:ss"
                 value-format="YYYY-MM-DD HH:mm:ss"
                 placeholder="请选择到期时间"
                 style="width: 100%"
@@ -259,7 +259,14 @@
             <template #tip><div class="el-upload__tip">{{ attachmentTip }}</div></template>
           </el-upload>
         </el-form-item>
-        <el-form-item v-if="formAttachments.length" label="已有附件">{{ formAttachments.map((item) => item.originalName).join('；') }}</el-form-item>
+        <el-form-item v-if="formAttachments.length" label="已有附件">
+          <ul class="m-0 list-none p-0">
+            <li v-for="attachment in formAttachments" :key="attachment.id">
+              <span>{{ attachment.originalName }}</span>
+              <CertRowAction label="删除附件" icon="Delete" type="danger" :disabled="saving" @click="removeEditedAttachment(attachment)" />
+            </li>
+          </ul>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button :disabled="saving" @click="formOpen = false">取消</el-button>
@@ -281,7 +288,7 @@
         <el-descriptions-item label="证书序列号">{{ detail.cert?.serialNumber || '-' }}</el-descriptions-item>
         <el-descriptions-item label="颁发机构">{{ detail.cert?.issuer || '-' }}</el-descriptions-item>
         <el-descriptions-item label="供应商">{{ detail.cert?.vendor || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="有效期">{{ detail.cert?.notAfter || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="有效期">{{ formatDateTime(detail.cert?.notBefore) }} 至 {{ formatDateTime(detail.cert?.notAfter) }}</el-descriptions-item>
         <el-descriptions-item label="证书状态">
           <el-tag :type="businessCertificateValidity(detail.cert?.notAfter, 365).type" effect="light">
             {{ businessCertificateValidity(detail.cert?.notAfter, 365).text }}
@@ -312,14 +319,6 @@
           <template #default="{ row }">{{ fileSize(row.fileSize) }}</template>
         </el-table-column>
       </el-table>
-      <template #footer>
-        <div class="portal-editor-footer">
-          <template v-if="lastModification">
-            <span class="portal-recorder">修改人：{{ lastModification.operatorName || '-' }}</span>
-            <span class="portal-recorder">修改时间：{{ formatDateTime(lastModification.createTime) }}</span>
-          </template>
-        </div>
-      </template>
     </el-drawer>
   </div>
   </el-config-provider>
@@ -379,10 +378,12 @@ const layoutSizes = [
   { label: '稍小', value: 'small' }
 ] as const;
 const layoutKey = 'fawvw-public-cert-portal-layout';
-const layoutDefaults = { sidebar: true, theme: '#409EFF', darkSidebar: false, sidebarLogo: true, tagsView: true, fixedHeader: false, size: 'default' as 'large' | 'default' | 'small' };
+const layoutDefaults = { sidebar: true, darkSidebar: false, sidebarLogo: true, tagsView: true, fixedHeader: false, size: 'default' as 'large' | 'default' | 'small' };
 function readLayout() {
   try {
-    return { ...layoutDefaults, ...JSON.parse(localStorage.getItem(layoutKey) || '{}') } as typeof layoutDefaults;
+    const savedLayout = JSON.parse(localStorage.getItem(layoutKey) || '{}');
+    delete savedLayout.theme;
+    return { ...layoutDefaults, ...savedLayout } as typeof layoutDefaults;
   } catch {
     return { ...layoutDefaults };
   }
@@ -391,19 +392,6 @@ const layout = reactive(readLayout());
 const portalSidebarVisible = computed({ get: () => layout.sidebar, set: (value: boolean) => (layout.sidebar = value) });
 watch(layout, () => {
   try { localStorage.setItem(layoutKey, JSON.stringify(layout)); } catch { /* Layout remains usable in this session. */ }
-});
-const portalThemeStyle = computed(() => {
-  const theme = /^#[0-9a-f]{6}$/i.test(layout.theme || '') ? layout.theme : layoutDefaults.theme;
-  return {
-    '--el-color-primary': theme,
-    '--el-menu-active-color': theme,
-    '--el-color-primary-light-3': `color-mix(in srgb, ${theme} 70%, var(--el-bg-color))`,
-    '--el-color-primary-light-5': `color-mix(in srgb, ${theme} 50%, var(--el-bg-color))`,
-    '--el-color-primary-light-7': `color-mix(in srgb, ${theme} 30%, var(--el-bg-color))`,
-    '--el-color-primary-light-8': `color-mix(in srgb, ${theme} 20%, var(--el-bg-color))`,
-    '--el-color-primary-light-9': `color-mix(in srgb, ${theme} 10%, var(--el-bg-color))`,
-    '--el-color-primary-dark-2': `color-mix(in srgb, ${theme} 80%, black)`
-  };
 });
 const portalMobileMenuOpen = ref(false);
 const sectionTitle = computed(() => (portalSection.value === 'todo' ? '待办详情' : '录入信息'));
@@ -418,6 +406,7 @@ let heartbeatBusy = false;
 let listVersion = 0;
 
 const access = ref<SelfAccess>({ granted: false });
+const accountName = computed(() => access.value.employeeName || access.value.domainAccount || '员工账号');
 const idleMinutes = computed(() => effectivePortalIdleMinutes(access.value.idleMinutes));
 const rows = ref<PublicCert[]>([]);
 const total = ref(0);
@@ -431,7 +420,6 @@ const formRef = ref<FormInstance>();
 const types = ref<PublicCertType[]>([]);
 const domainRequired = computed(() => (types.value.find((item) => String(item.id) === String(form.certTypeId))?.domainRequired ?? publicCertDomainRequired(types.value.find((item) => String(item.id) === String(form.certTypeId))?.typeCode)));
 const detail = ref<Partial<PublicCertDetail>>({ usages: [], attachments: [], auditLogs: [] });
-const lastModification = computed(() => detail.value.auditLogs?.find((log) => log.action === 'UPDATE'));
 
 const queryParams = reactive<PublicCertQuery>({
   pageNum: 1,
@@ -553,6 +541,8 @@ async function openEdit(row: PublicCert) {
     if (token !== portalToken.value || !portalReady.value) return;
     resetForm();
     Object.assign(form, publicCertEditValues(data));
+    form.notBefore = data.cert.notBefore ? formatDateTime(data.cert.notBefore) : '';
+    form.notAfter = data.cert.notAfter ? formatDateTime(data.cert.notAfter) : '';
     const account = access.value.domainAccount || '';
     const employees = await lookupEmployees(account);
     if (token !== portalToken.value || !portalReady.value) return;
@@ -575,6 +565,17 @@ async function openDetail(row: PublicCert) {
   } catch (error: any) {
     if (token === portalToken.value && portalReady.value) ElMessage.error(error?.message || '详情加载失败');
   }
+}
+
+async function removeEditedAttachment(attachment: PublicCertAttachment) {
+  const attachments = formAttachments.value;
+  const confirmed = await ElMessageBox.confirm(`确定删除附件“${attachment.originalName}”吗？`, '删除附件', { type: 'warning' })
+    .then(() => true, () => false);
+  if (!confirmed || !formOpen.value || saving.value || formAttachments.value !== attachments) return;
+  const index = attachments.findIndex((item) => item.id === attachment.id);
+  if (index < 0) return;
+  (form.removedAttachmentIds ??= []).push(attachment.id);
+  attachments.splice(index, 1);
 }
 
 async function submitForm() {
@@ -694,7 +695,9 @@ function reviewAlertType(status?: string) {
 }
 
 function formatDateTime(value?: string) {
-  return value ? value.replace('T', ' ') : '-';
+  if (!value) return '-';
+  const dateTime = value.replace('T', ' ');
+  return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(dateTime) ? `${dateTime}:00` : dateTime;
 }
 
 function fileSize(value?: number) {
@@ -1291,7 +1294,8 @@ onUnmounted(() => {
 
   :deep(> span) {
     min-width: 0;
-    gap: 6px;
+    align-items: center;
+    gap: 8px;
   }
 
   .el-icon {
@@ -1299,17 +1303,21 @@ onUnmounted(() => {
   }
 }
 
-.portal-account-label {
-  padding: 6px 16px;
-  color: var(--el-text-color-secondary);
-  font-size: 14px;
-}
-
 .portal-user-avatar {
+  flex: none;
   width: 35px;
   height: 35px;
   border-radius: 10px;
   object-fit: cover;
+}
+
+.portal-account-name {
+  max-inline-size: min(10rem, 24vw);
+  overflow: hidden;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .portal-review-alert {
@@ -1327,21 +1335,6 @@ onUnmounted(() => {
 
 .portal-detail-fields :deep(.el-descriptions__content) {
   overflow-wrap: anywhere;
-}
-
-.portal-editor-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  text-align: left;
-}
-
-.portal-recorder {
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-  min-width: 0;
 }
 
 .portal-detail-multiline {

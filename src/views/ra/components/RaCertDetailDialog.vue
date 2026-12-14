@@ -18,7 +18,7 @@
         <el-descriptions-item label="证书模板">{{ detail.profileName || detail.profileId || '-' }}</el-descriptions-item>
         <el-descriptions-item label="生效时间">{{ parseTime(detail.notBefore) || '-' }}</el-descriptions-item>
         <el-descriptions-item label="失效时间">{{ parseTime(detail.notAfter) || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="SHA-1指纹" :span="2">{{ detail.sha1 || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="SHA-1指纹" :span="2">{{ certificateIdentity?.sha1.toUpperCase() || detail.sha1 || '-' }}</el-descriptions-item>
         <el-descriptions-item v-if="detail.status === 'HOLD'" label="冻结时间">{{ parseTime(detail.revocationTime) || '-' }}</el-descriptions-item>
         <el-descriptions-item v-if="detail.status === 'HOLD'" label="冻结原因">证书挂起</el-descriptions-item>
         <el-descriptions-item v-if="detail.revoked && detail.status !== 'HOLD'" label="注销时间">{{
@@ -40,8 +40,12 @@
         <el-descriptions-item label="签名算法" :span="2">{{ detail.x509.signatureAlgorithm }}</el-descriptions-item>
         <el-descriptions-item label="密钥用途" :span="2">{{ detail.x509.keyUsages.join('、') || '未声明' }}</el-descriptions-item>
         <el-descriptions-item label="增强密钥用途" :span="2">{{ extendedUsageText(detail.x509.extendedKeyUsages) || '未声明' }}</el-descriptions-item>
-        <el-descriptions-item label="主题备用名称" :span="2">{{ detail.x509.subjectAlternativeNames.join('、') || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="SHA-256 指纹" :span="2">{{ detail.x509.sha256 }}</el-descriptions-item>
+        <el-descriptions-item label="主题备用名称" :span="2">{{
+          (certificateIdentity?.subjectAlternativeNames ?? detail.x509.subjectAlternativeNames).join('、') || '-'
+        }}</el-descriptions-item>
+        <el-descriptions-item label="SHA-256 指纹" :span="2">{{
+          certificateIdentity?.sha256.toUpperCase() || detail.x509.sha256
+        }}</el-descriptions-item>
       </el-descriptions>
 
       <div class="pem-header">
@@ -75,8 +79,9 @@
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, ref } from 'vue';
+import { computed, defineAsyncComponent, ref } from 'vue';
 import { ElMessage } from 'element-plus';
+import { readCertificateIdentity } from '@/components/X509Cert/formatCertificate';
 import { getRaCert, getRaOperationCertDetail, queryRaKmcKeyStatus, type RaCertDetail, type RaCertOperation, type RaCertStatus, type RaCertSummary, type RaKmcKeyStatus } from '@/api/ra/cert';
 import { formatCertificateSubject } from '@/utils/raCertificateSubject';
 import { extendedUsageText } from '@/utils/raCertificatePurpose';
@@ -111,6 +116,8 @@ function unwrapData<T>(res: any): T {
   const body = res?.data ?? res;
   return (body?.data ?? body) as T;
 }
+
+const certificateIdentity = computed(() => (detail.value.cert ? readCertificateIdentity(detail.value.cert) : undefined));
 
 async function handleDetail(row: Pick<RaCertSummary, 'id'> & Partial<RaCertSummary>) {
   const requestId = ++detailRequestId;

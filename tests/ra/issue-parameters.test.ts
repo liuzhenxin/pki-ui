@@ -71,11 +71,25 @@ describe('RA issuance subject', () => {
       'CN=example.com'
     );
     expect(items).toMatchObject([
-      { type: 'commonName', value: 'example.com', minOccurs: 1, regex: ':FQDN' },
-      { type: 'serialNumber', value: '', minOccurs: 0 }
+      { type: 'serialNumber', value: '', minOccurs: 0 },
+      { type: 'commonName', value: 'example.com', minOccurs: 1, regex: ':FQDN' }
     ]);
-    items[1].value = 'Asset, 012';
-    expect(formatIssueSubject(items)).toBe('CN=example.com,serialNumber=Asset\\, 012');
+    items[0].value = 'Asset, 012';
+    expect(formatIssueSubject(items)).toBe('serialNumber=Asset\\, 012,CN=example.com');
+  });
+
+  it('uses template defaults, fixed values and explicit occurrence limits without serializing blank optionals', () => {
+    const items = buildIssueSubjectItems([
+      { type: 'commonName' },
+      { type: 'country', value: 'CN' },
+      { type: 'domainComponent', minOccurs: 0, maxOccurs: 2, regex: 'in|faw-vw' },
+      { type: 'organizationalUnit', minOccurs: 0 },
+      { type: 'emailAddress', minOccurs: 0, maxOccurs: 0 }
+    ], 'CN=Employee,DC=faw-vw,DC=in,C=US');
+    expect(items.find(({ type }) => type === 'commonName')?.maxOccurs).toBe(1);
+    expect(items.filter(({ type }) => type === 'domainComponent').map(({ value }) => value)).toEqual(['faw-vw', 'in']);
+    expect(items.find(({ type }) => type === 'country')?.fixedValue).toBe('CN');
+    expect(formatIssueSubject(items)).toBe('CN=Employee,C=CN,DC=faw-vw,DC=in');
   });
 
   it('prefills escaped values, distinguishes surname from the serial number, and keeps the template limits', () => {

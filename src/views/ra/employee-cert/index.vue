@@ -56,16 +56,20 @@
     <el-card v-show="managementTab === 'ledger'" shadow="never" class="table-card">
       <el-row :gutter="10" class="mb8">
         <el-col v-if="canDistribute" :span="1.5">
-          <el-button type="primary" plain icon="Promotion" :disabled="loading || selectedRows.length === 0" @click="distributeSelected"
-            >批量分发（{{ selectedRows.length }}）</el-button
-          >
+          <el-tooltip :disabled="!batchDistributionHint" :content="batchDistributionHint">
+            <span>
+              <el-button type="primary" plain icon="Promotion" :disabled="loading || !selectedRows.length || !!batchDistributionHint" @click="distributeSelected">
+                批量分发（{{ selectedRows.length }}）
+              </el-button>
+            </span>
+          </el-tooltip>
         </el-col>
         <el-col v-if="canDistribute" :span="1.5">
           <EmployeeCertificateDownloadMenu button="primary" batch :label="`批量下载（${selectedRows.length}）`"
             :disabled="loading || !selectedRows.length" :loading="batchDownloading" @download="downloadSelected" />
         </el-col>
         <el-col v-if="canDistribute && adUploadEnabled" :span="1.5">
-          <el-tooltip :content="adUploadSelectionReady ? '上传所选证书至 AD' : '请选择符合 AD 上传条件的证书'">
+          <el-tooltip :content="adUploadBlockReason || '上传所选证书至 AD'">
             <span>
               <el-button plain icon="Upload" :disabled="loading || !adUploadSelectionReady" :loading="adSubmitting" @click="uploadSelectedToAd">
                 上传AD（{{ selectedRows.length }}）
@@ -135,7 +139,7 @@
           <template #default="{ row }"><ChannelStatus :status="row.distributionStatus === 'SENDING' && row.emailStatus === 'UNKNOWN' ? 'SENDING' : row.emailStatus" /></template>
         </el-table-column>
         <el-table-column label="钉钉" width="96" align="center">
-          <template #default="{ row }"><ChannelStatus :status="row.dingtalkStatus" :blocked="row.emailStatus === 'FAILED'" /></template>
+          <template #default="{ row }"><ChannelStatus :status="row.distributionStatus === 'SENDING' && row.dingtalkStatus === 'UNKNOWN' ? 'SENDING' : row.dingtalkStatus" /></template>
         </el-table-column>
         <el-table-column label="操作" fixed="right" width="124" align="center">
           <template #default="{ row }">
@@ -144,16 +148,16 @@
               v-if="row.issueStatus === 'ISSUED' && row.distributionStatus !== 'ARCHIVED'"
               v-hasPermi="['ra:employee-cert:distribute']"
               type="success"
-              :label="row.distributionStatus === 'SENT' ? '重新分发' : '分发证书'"
+              :label="distributionAvailability(row).label"
               icon="Promotion"
-              :disabled="!canDistributeEmployeeCert(row, true)"
+              :disabled="!canDistributeEmployeeCert(row, true) || !!distributionAvailability(row).blocked"
               @command="distribute(row, $event)"
             >
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="BOTH">邮件＋钉钉</el-dropdown-item>
-                  <el-dropdown-item command="EMAIL">仅邮件</el-dropdown-item>
-                  <el-dropdown-item command="DINGTALK">仅钉钉</el-dropdown-item>
+                  <el-dropdown-item v-if="distributionAvailability(row).email && distributionAvailability(row).ding" command="BOTH">邮件＋钉钉</el-dropdown-item>
+                  <el-dropdown-item v-if="distributionAvailability(row).email" command="EMAIL">仅邮件</el-dropdown-item>
+                  <el-dropdown-item v-if="distributionAvailability(row).ding" command="DINGTALK">仅钉钉</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </CertRowAction>
@@ -438,7 +442,7 @@
           </template>
         </el-table-column>
         <el-table-column label="绑定的证书模板" min-width="150" show-overflow-tooltip>
-          <template #default="{ row }">{{ distributionProfiles.find(profile => profile.id === row.scheme?.profileId)?.name || '未绑定' }}</template>
+          <template #default="{ row }">{{ distributionProfileName(row.scheme?.profileId) || '未绑定' }}</template>
         </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
@@ -458,13 +462,19 @@
     <el-dialog v-model="schemeOpen" :title="schemeForm.id ? '编辑方案' : '新增方案'" width="min(740px, 96vw)" append-to-body>
       <el-form :model="schemeForm" label-width="90px">
         <el-form-item label="模板名称" required><el-input v-model.trim="schemeForm.name" maxlength="100" /></el-form-item>
-        <el-form-item label="证书模板" :required="mixedScheme">
-          <el-select v-model="schemeForm.profileId" filterable :clearable="!mixedScheme"
-            :placeholder="mixedScheme ? '请选择未绑定的证书模板' : '可选，留空适用于所有证书模板'" style="width: 100%">
+        <el-form-item label="证书模板" :required="certificateScheme">
+          <el-select v-model="schemeForm.profileId" filterable :clearable="!certificateScheme"
+            :placeholder="certificateScheme ? '请选择未绑定的证书模板' : '可选，留空适用于所有证书模板'" style="width: 100%">
             <el-option v-for="profile in availableDistributionProfiles" :key="profile.id" :value="String(profile.id)" :label="profile.name" />
           </el-select>
         </el-form-item>
-        <el-form-item label="启用"><el-switch v-model="schemeForm.enabled" /></el-form-item>
+        <el-form-item label="启用">
+          <div class="distribution-channel-switches">
+            <el-switch v-model="schemeForm.emailEnabled" active-text="邮件" />
+            <el-switch v-model="schemeForm.dingtalkEnabled" active-text="钉钉" />
+            <el-switch v-if="certificateScheme && schemeForm.emailEnabled && schemeForm.dingtalkEnabled" v-model="schemeForm.linked" active-text="邮件+钉钉" />
+          </div>
+        </el-form-item>
         <el-divider content-position="left">邮件模板</el-divider>
         <el-form-item label="消息类型">
           <el-select v-model="schemeForm.email.type" style="width: 215px">
@@ -472,9 +482,10 @@
             <el-option label="TEXT（纯文本）" value="TEXT" />
           </el-select>
         </el-form-item>
-        <el-form-item label="邮件标题" required><el-input v-model="schemeForm.email.title" /></el-form-item>
-        <el-form-item label="邮件正文" required><el-input v-model="schemeForm.email.body" type="textarea" :rows="5" /></el-form-item>
-        <el-form-item v-if="mixedScheme" label="邮件附件">
+        <el-form-item label="邮件标题" :required="schemeForm.emailEnabled"><el-input v-model="schemeForm.email.title" /></el-form-item>
+        <el-form-item label="邮件正文" :required="schemeForm.emailEnabled"><el-input v-model="schemeForm.email.body" type="textarea" :rows="5" /></el-form-item>
+        <el-form-item v-if="certificateScheme" label="证书包名称"><el-input v-model="schemeForm.packageName" maxlength="200" /></el-form-item>
+        <el-form-item v-if="certificateScheme" label="邮件附件">
           <div class="el-upload__tip">证书包会自动随邮件发送，这里只配置可选的附加文件。</div>
           <el-upload v-model:file-list="schemeNewFiles" :auto-upload="false" multiple accept=".pdf,.docx,.xlsx,.ppt,.pptx,.txt,.png,.jpg,.jpeg,.zip,.rar">
             <el-button icon="Upload">上传附件</el-button>
@@ -491,7 +502,8 @@
           <p>
             <code>${employeeName}</code> 姓名 · <code>${domainAccount}</code> 域账号 · <code>${email}</code> 员工邮箱 ·
             <code>${serialNumber}</code> 证书序列号 · <code>${departmentName}</code> 部门 · <code>${jobName}</code> 岗位 ·
-            <code>${certTypeName}</code> 证书类型 · <code>${notBefore}</code> 生效时间 · <code>${notAfter}</code> 到期时间
+            <code>${certTypeName}</code> 证书类型 · <code>${notBefore}</code> 生效时间 · <code>${notAfter}</code> 到期时间 ·
+            <code>${currentDate}</code> 当天日期（yyyyMMdd，例如20261209）
           </p>
           <p class="template-help-example">
             示例：<code v-if="mixedScheme"
@@ -499,7 +511,6 @@
             ><code v-else>您好，${employeeName}。您的证书有效期至 ${notAfter}。</code>
           </p>
         </div>
-        <template v-if="mixedScheme">
           <el-divider content-position="left">钉钉模板</el-divider>
           <el-form-item label="消息类型">
             <el-select v-model="schemeForm.dingtalk.type" style="width: 215px">
@@ -507,8 +518,8 @@
               <el-option label="纯文本" value="text" />
             </el-select>
           </el-form-item>
-          <el-form-item label="钉钉标题" required><el-input v-model="schemeForm.dingtalk.title" /></el-form-item>
-          <el-form-item label="钉钉正文" required><el-input v-model="schemeForm.dingtalk.body" type="textarea" :rows="5" /></el-form-item>
+          <el-form-item label="钉钉标题" :required="schemeForm.dingtalkEnabled"><el-input v-model="schemeForm.dingtalk.title" /></el-form-item>
+          <el-form-item label="钉钉正文" :required="schemeForm.dingtalkEnabled"><el-input v-model="schemeForm.dingtalk.body" type="textarea" :rows="5" /></el-form-item>
           <div class="template-help">
             <p class="template-help-title">钉钉正文可用变量</p>
             <p>与邮件相同，另可用 <code>${password}</code> 证书密码。</p>
@@ -516,7 +527,6 @@
               示例：<code>${employeeName} 的${certTypeName}已签发。序列号：${serialNumber}；到期：${notAfter}；证书密码：${password}</code>
             </p>
           </div>
-        </template>
       </el-form>
       <template #footer>
         <el-button :disabled="schemeSaving" @click="schemeOpen = false">取消</el-button>
@@ -591,7 +601,21 @@ const canManageLegacy = computed(() => auth.hasPermi('ra:employee-cert') && auth
 const showSearch = ref(true);
 const rows = ref<EmployeeCert[]>([]);
 const selectedRows = ref<EmployeeCert[]>([]);
-const adUploadSelectionReady = computed(() => selectedRows.value.length > 0 && selectedRows.value.every((row) => row.adUploadEligible === true));
+const sameProfileHint = '请选择同一个证书模板的证书进行操作';
+const differentProfiles = computed(() => {
+  if (selectedRows.value.length < 2) return false;
+  const profiles = new Set(selectedRows.value.map(row => String(row.effectiveProfileId ?? 0)));
+  return profiles.has('0') || profiles.size !== 1;
+});
+const adUploadBlockReason = computed(() => {
+  if (differentProfiles.value) return sameProfileHint;
+  const accounts = selectedRows.value.flatMap(row => row.adDomainAccount ? [row.adDomainAccount] : []);
+  if (new Set(accounts).size !== accounts.length) return '所选证书中存在相同域账号，请重新选择';
+  if (!selectedRows.value.length || selectedRows.value.some(row => row.adUploadEligible !== true))
+    return '请选择符合 AD 上传条件的证书';
+  return '';
+});
+const adUploadSelectionReady = computed(() => !adUploadBlockReason.value);
 const distributableRows = computed(() => selectedRows.value.filter((row) => canDistributeEmployeeCert(row, true)));
 const canDistribute = computed(() => auth.hasPermi('ra:employee-cert:distribute'));
 const ledgerPasswords = ref<Record<string, string>>();
@@ -652,21 +676,63 @@ const schemeSaving = ref(false);
 const deletingSchemeId = ref('');
 const distributionSchemes = ref<EmployeeDistributionScheme[]>([]);
 const distributionProfiles = ref<RaCertFilterOption[]>([]);
+const boundDistributionProfiles = ref<RaCertFilterOption[]>([]);
 const schemeNewFiles = ref<import('element-plus').UploadUserFile[]>([]);
 const blankScheme = (): EmployeeDistributionScheme => ({
   name: '',
   profileId: '',
   enabled: true,
+  emailEnabled: true,
+  dingtalkEnabled: true,
+  linked: true,
+  certificateDistribution: true,
   isDefault: false,
   email: { type: 'MIXED', title: '', body: '' },
   dingtalk: { type: 'markdown', title: '', body: '' }
 });
 const schemeForm = ref<EmployeeDistributionScheme>(blankScheme());
 const mixedScheme = computed(() => schemeForm.value.email.type === 'MIXED');
-const availableDistributionProfiles = computed(() => distributionProfiles.value.filter(profile =>
-  !mixedScheme.value || !distributionSchemes.value.some(scheme =>
-    scheme.id !== schemeForm.value.id && scheme.email.type === 'MIXED' && scheme.profileId === String(profile.id))
-));
+const isCertificateScheme = (scheme: EmployeeDistributionScheme) => scheme.certificateDistribution ?? scheme.email.type === 'MIXED';
+const certificateScheme = computed(() => isCertificateScheme(schemeForm.value));
+function distributionProfileName(id?: string) {
+  return distributionProfiles.value.find((profile) => String(profile.id) === id)?.name
+    ?? boundDistributionProfiles.value.find((profile) => String(profile.id) === id)?.name;
+}
+const availableDistributionProfiles = computed(() => {
+  const currentProfile = distributionSchemes.value.find((scheme) => scheme.id === schemeForm.value.id)?.profileId;
+  const historical = boundDistributionProfiles.value.find((profile) => String(profile.id) === currentProfile);
+  const profiles = historical ? [...distributionProfiles.value, historical] : distributionProfiles.value;
+  return profiles.filter(profile =>
+    !certificateScheme.value || !distributionSchemes.value.some(scheme =>
+      scheme.id !== schemeForm.value.id && isCertificateScheme(scheme) && scheme.profileId === String(profile.id)));
+});
+const distributionByProfile = computed(() => {
+  const results = new Map<string, EmployeeDistributionScheme | null>();
+  for (const scheme of distributionSchemes.value) {
+    if (isCertificateScheme(scheme) && scheme.profileId && scheme.profileId !== '0') {
+      results.set(scheme.profileId, results.has(scheme.profileId) ? null : scheme);
+    }
+  }
+  return results;
+});
+function distributionAvailability(row: EmployeeCert) {
+  const scheme = distributionByProfile.value.get(String(row.effectiveProfileId ?? 0));
+  const email = scheme?.emailEnabled ?? scheme?.enabled ?? false;
+  const ding = scheme?.dingtalkEnabled ?? scheme?.enabled ?? false;
+  const blocked = !scheme ? '未配置可用的分发模板' : !email && !ding ? '未启用分发渠道' : '';
+  const label = blocked || (email && ding ? (scheme?.linked === false ? '邮件+钉钉分发（独立发送）' : '邮件+钉钉分发（先邮件后钉钉）')
+    : email ? '邮件分发' : '钉钉分发');
+  return { email, ding, blocked, label };
+}
+const batchDistributionHint = computed(() => differentProfiles.value ? sameProfileHint
+  : selectedRows.value.length ? distributionAvailability(selectedRows.value[0]).blocked : '');
+
+async function loadDistributionSchemes() {
+  const result = unwrapData<{ schemes: EmployeeDistributionScheme[]; profiles: RaCertFilterOption[]; boundProfiles?: RaCertFilterOption[] }>(await listEmployeeDistributionSchemes());
+  distributionSchemes.value = result?.schemes || [];
+  distributionProfiles.value = result?.profiles || [];
+  boundDistributionProfiles.value = result?.boundProfiles || [];
+}
 const templateLoading = ref(false);
 const templates = ref<EmployeeCertTemplate[]>([]);
 const generalEmail = computed(() => templates.value.find((row) => row.templateCode === 'EMP_CERT_EMAIL'));
@@ -953,6 +1019,7 @@ async function uploadSelectedToAd() {
 }
 
 function distributeSelected() {
+  if (!canDistribute.value || loading.value || batchDistributionHint.value) return;
   const targets = distributableRows.value;
   if (targets.length !== selectedRows.value.length) {
     ElMessage.warning('所选记录含不可分发的证书，请取消勾选这些记录后重试');
@@ -967,6 +1034,8 @@ function distributeSelected() {
 
 function distribute(row: EmployeeCert, channel: string) {
   if (!canDistribute.value || !canDistributeEmployeeCert(row, true)) return;
+  const available = distributionAvailability(row);
+  if (available.blocked || (channel !== 'DINGTALK' && !available.email) || (channel !== 'EMAIL' && !available.ding)) return;
   const ids = [row.id];
   const target = `${row.employeeName}（${row.domainAccount}）`;
   if (channel === 'BOTH') distributionDialog.value?.open({ ids, freshBatch: true }, target, row.taskNo);
@@ -1016,6 +1085,7 @@ function distributionChannelStatus(row: EmployeeDistributionBatchItem, channel: 
   if (channel === 'dingtalkStatus' && row.messageType === 'TEXT') return 'NOT_APPLICABLE';
   const status = row[channel];
   if (status === 'NOT_APPLICABLE' || status === 'NOT_SENT') return status;
+  if (row.sendStatus === 0 && status === 'UNKNOWN') return 'SENDING';
   if (row.sendStatus === 0 && row.messageType === 'MIXED' && !status) return 'SENDING';
   if (row.messageType === 'NOTICE' && row.sendStatus !== 0 && status === 'PENDING') return 'NOT_SENT';
   if (row.sendStatus !== 0 && status !== 'SENT' && status !== 'FAILED') return 'UNKNOWN';
@@ -1297,11 +1367,8 @@ async function openTemplates() {
   templateOpen.value = true;
   templateLoading.value = true;
   try {
-    const [general, config] = await Promise.all([listEmployeeCertTemplates(), listEmployeeDistributionSchemes()]);
+    const [general] = await Promise.all([listEmployeeCertTemplates(), loadDistributionSchemes()]);
     templates.value = unwrapData<EmployeeCertTemplate[]>(general) || [];
-    const data = unwrapData<{ schemes: EmployeeDistributionScheme[]; profiles: RaCertFilterOption[] }>(config);
-    distributionSchemes.value = data?.schemes || [];
-    distributionProfiles.value = data?.profiles || [];
   } finally {
     templateLoading.value = false;
   }
@@ -1314,6 +1381,10 @@ function editScheme(row?: EmployeeDistributionScheme) {
         ...row,
         profileId: row.profileId === '0' ? '' : row.profileId,
         isDefault: false,
+        certificateDistribution: isCertificateScheme(row),
+        emailEnabled: row.emailEnabled ?? row.enabled,
+        dingtalkEnabled: row.dingtalkEnabled ?? (row.enabled && isCertificateScheme(row)),
+        linked: row.linked ?? true,
         attachmentNames: [...(row.attachmentNames || [])],
         email: { ...row.email },
         dingtalk: { ...row.dingtalk, type: row.dingtalk?.type || initial.dingtalk.type }
@@ -1337,12 +1408,15 @@ async function saveScheme() {
   if (schemeSaving.value) return;
   schemeSaving.value = true;
   try {
-    if (mixedScheme.value && !schemeForm.value.profileId) {
+    if (certificateScheme.value && !schemeForm.value.profileId) {
       ElMessage.warning('请选择要绑定的证书模板');
       return;
     }
-    const files = mixedScheme.value ? schemeNewFiles.value.flatMap(file => file.raw ? [file.raw] : []) : [];
-    await saveEmployeeDistributionScheme(schemeForm.value, files);
+    const files = certificateScheme.value ? schemeNewFiles.value.flatMap(file => file.raw ? [file.raw] : []) : [];
+    const { emailEnabled, dingtalkEnabled } = schemeForm.value;
+    await saveEmployeeDistributionScheme(certificateScheme.value
+      ? { ...schemeForm.value, enabled: !!(emailEnabled || dingtalkEnabled) }
+      : { ...schemeForm.value, enabled: !!emailEnabled, emailEnabled: undefined, dingtalkEnabled: undefined, linked: undefined }, files);
     schemeOpen.value = false;
     ElMessage.success('分发方案已保存');
     await openTemplates();
@@ -1357,7 +1431,7 @@ async function removeScheme(scheme: EmployeeDistributionScheme) {
   if (!id || deletingSchemeId.value) return;
   deletingSchemeId.value = id;
   try {
-    const warning = scheme.email.type === 'MIXED' && scheme.profileId && scheme.profileId !== '0'
+    const warning = isCertificateScheme(scheme) && scheme.profileId && scheme.profileId !== '0'
       ? ' 删除后，对应证书模板需重新绑定分发模板才能发送证书。' : '';
     const confirmed = await ElMessageBox.confirm(`确定删除分发模板「${scheme.name}」？${warning}`, '删除分发模板',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }).then(() => true, () => false);
@@ -1392,6 +1466,7 @@ function formatDate(value?: string) {
 }
 
 onMounted(() => {
+  if (canDistribute.value) void loadDistributionSchemes().catch(() => {});
   getEmployeeAdUploadEnabled()
     .then((response) => updateAdUploadEnabled(unwrapData<boolean>(response) === true))
     .catch(() => {
@@ -1417,6 +1492,7 @@ watch([passwordPreferenceKey, canDistribute], ([key, allowed]) => {
 onActivated(() => {
   if (pageActive) return;
   pageActive = true;
+  if (canDistribute.value) void loadDistributionSchemes().catch(() => {});
   getEmployeeAdUploadEnabled()
     .then((response) => updateAdUploadEnabled(unwrapData<boolean>(response) === true))
     .catch(() => {
@@ -1438,6 +1514,12 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.distribution-channel-switches {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
 .management-header {
   display: flex;
   align-items: center;

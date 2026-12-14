@@ -139,6 +139,9 @@ export const usePermissionStore = defineStore('permission', () => {
         if (view.replace(/\/index$/, '') === 'ra/public-cert') {
           route.meta = { ...route.meta, title: '录入证书管理' };
         }
+        if (view.replace(/\/index$/, '') === 'ra/audit') {
+          route.meta = { ...route.meta, raAuditorManagement: true };
+        }
         if ((view.replace(/\/index$/, '') === 'ops/alert' || route.path === '/ops/alert') && !sidebarIcons.includes(route.meta?.icon ?? '')) {
           route.meta = { ...route.meta, icon: 'bell' };
         }

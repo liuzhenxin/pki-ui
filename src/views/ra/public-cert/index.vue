@@ -62,8 +62,8 @@
 
     <el-card shadow="never" class="table-card">
       <el-row :gutter="10" class="mb8 toolbar-row">
-        <el-col v-if="managementTab === 'audit'" :span="1.5"><el-button type="success" icon="Check" :disabled="loading || auditing || !selectedRows.length" @click="batchAudit(true)">通过选中</el-button></el-col>
-        <el-col v-if="managementTab === 'audit'" :span="1.5"><el-button type="warning" icon="Close" :disabled="loading || auditing || !selectedRows.length" @click="batchAudit(false)">驳回选中</el-button></el-col>
+        <el-col v-if="canReview" :span="1.5"><el-button type="success" icon="Check" :disabled="loading || auditing || !selectedRows.length" @click="batchAudit(true)">通过选中</el-button></el-col>
+        <el-col v-if="canReview" :span="1.5"><el-button type="warning" icon="Close" :disabled="loading || auditing || !selectedRows.length" @click="batchAudit(false)">驳回选中</el-button></el-col>
         <el-col v-if="managementTab === 'records'" :span="1.5">
           <el-button v-hasPermi="['ra:public-cert:add']" type="primary" plain icon="Plus" @click="openCreate">新增</el-button>
         </el-col>
@@ -98,7 +98,7 @@
       <el-table v-loading="loading" :data="rows" border stripe
         :empty-text="managementTab === 'audit' ? '暂无待审核证书' : managementTab === 'handled' ? '暂无办理记录' : '暂无已通过证书'"
         @selection-change="selectedRows = $event">
-        <el-table-column v-if="managementTab !== 'handled'" type="selection" width="48" :selectable="(row) => managementTab === 'records' || row.approvalStatus === 'PENDING'" />
+        <el-table-column v-if="managementTab !== 'handled'" type="selection" width="48" :selectable="(row) => managementTab === 'records' || canAudit(row)" />
         <el-table-column label="域名" prop="domainName" min-width="190" fixed show-overflow-tooltip />
         <el-table-column label="证书类型" prop="certTypeName" width="110" />
         <el-table-column label="序列号" prop="serialNumber" min-width="150" show-overflow-tooltip />
@@ -130,6 +130,10 @@
                 :disabled="!auth.hasPermi('ra:public-cert:edit') || (!row.reminderEnabled && businessCertificateNoticeBlocked(row.notAfter))" @change="(value) => setReminder(row, !!value)" />
             </span>
             <CertRowAction label="查看详情" icon="View" @click="openDetail(row)" />
+            <template v-if="canAudit(row)">
+              <CertRowAction label="审核通过" icon="Check" type="success" :disabled="loading || auditing" @click="batchAudit(true, [row])" />
+              <CertRowAction label="审核驳回" icon="Close" type="danger" :disabled="loading || auditing" @click="batchAudit(false, [row])" />
+            </template>
             <template v-if="managementTab !== 'audit'">
               <CertRowAction v-if="row.approvalStatus !== 'PENDING' && row.ledgerStatus !== 'SUPERSEDED'" v-hasPermi="['ra:public-cert:edit']" label="修改" icon="Edit" @click="openEdit(row)" />
               <CertRowAction v-if="managementTab === 'records' && row.approvalStatus === 'APPROVED'" v-hasPermi="['ra:public-cert:edit', 'ra:public-cert:audit']" :label="businessCertificateNoticeBlocked(row.notAfter) ? '证书已过期超过30天，不可发送通知' : '发送通知'" icon="Message" :disabled="sendingNotice || businessCertificateNoticeBlocked(row.notAfter)" @click="sendNotice(row)" />
@@ -245,7 +249,14 @@
             <template #tip><div class="el-upload__tip">请将证书打包为 ZIP 或 RAR 压缩包上传，文件大小不得超过 20 MB。</div></template>
           </el-upload>
         </el-form-item>
-        <el-form-item v-if="formAttachments.length" label="已有附件"><span>{{ formAttachments.map((item) => item.originalName).join('；') }}</span></el-form-item>
+        <el-form-item v-if="formAttachments.length" label="已有附件">
+          <ul class="m-0 list-none p-0">
+            <li v-for="attachment in formAttachments" :key="attachment.id">
+              <span>{{ attachment.originalName }}</span>
+              <CertRowAction label="删除附件" icon="Delete" type="danger" :disabled="saving" @click="removeEditedAttachment(attachment)" />
+            </li>
+          </ul>
+        </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.remark" type="textarea" :rows="2" />
         </el-form-item>
@@ -257,6 +268,13 @@
     </el-drawer>
 
     <el-drawer v-model="detailOpen" title="录入证书详情" size="680px" append-to-body>
+      <template #header="{ titleId, titleClass }">
+        <span :id="titleId" :class="titleClass">录入证书详情</span>
+        <div v-if="detail.cert && canAudit(detail.cert)" class="detail-review-actions">
+          <CertRowAction label="审核通过" icon="Check" type="success" :disabled="loading || auditing" @click="batchAudit(true, [detail.cert])" />
+          <CertRowAction label="审核驳回" icon="Close" type="danger" :disabled="loading || auditing" @click="batchAudit(false, [detail.cert])" />
+        </div>
+      </template>
       <el-descriptions :column="1" border>
         <el-descriptions-item label="域名"><span style="white-space: pre-line">{{ detail.cert?.domainName || '-' }}</span></el-descriptions-item>
         <el-descriptions-item label="证书类型">{{ detail.cert?.certTypeName || '-' }}</el-descriptions-item>
@@ -527,7 +545,7 @@ import CertRowAction from '../components/CertRowAction.vue';
 import { notifyBusinessCertificates, setBusinessCertificateReminder } from '@/api/ra/businessNoticeSettings';
 import { businessCertificateValidity, confirmManualBusinessNotice, businessCertificateExpired, businessCertificateNoticeBlocked, confirmExpiredCertificateNotice } from '@/utils/businessCertificateNotice';
 import BusinessReminderResultTag from '../components/BusinessReminderResultTag.vue';
-import { getBusinessReminderResults, type BusinessReminderResult } from '@/api/ra/businessNoticeSettings';
+import { useBusinessReminderResults } from '../components/useBusinessReminderResults';
 import BusinessDeliveryLogs from '../components/BusinessDeliveryLogs.vue';
 import BusinessNoticeSettingsDialog from '../components/BusinessNoticeSettingsDialog.vue';
 import { useRaListRefreshOnReturn } from '@/hooks/useRaListRefreshOnReturn';
@@ -538,7 +556,7 @@ import { ElMessage, ElMessageBox, FormInstance, FormRules, type UploadUserFile }
 import UsageTable from './UsageTable.vue';
 import { useUserStore } from '@/store/modules/user';
 import { publicCertDomainRequired, publicCertUsageError, publicCertEditValues, selectCertificateMaintainer } from '@/utils/publicCertForm';
-import type { BusinessAuditTimelineEntry } from '@/utils/businessNoticeTimeline';
+import { publicCertAuditTimeline } from '@/utils/businessNoticeTimeline';
 import {
   auditPublicCerts,
   createPublicCertLedger,
@@ -573,15 +591,12 @@ import { FawvwEmployee, pageFawvwEmployees } from '@/api/ra/employee';
 
 type PickerTarget = 'owner' | 'grant';
 
-const detailTimeline = computed<BusinessAuditTimelineEntry[]>(() => (detail.value.auditLogs || []).map((log) => ({
-  id: log.id, time: log.createTime,
-  color: log.action === 'APPROVE' ? 'success' : log.action === 'REJECT' ? 'danger' : log.action === 'SUBMIT' ? 'primary' : 'info',
-  text: `${log.operatorName || '-'} ${actionName(log.action)}：${log.comment || '-'}`
-})));
+const detailTimeline = computed(() => publicCertAuditTimeline(detail.value.auditLogs || []));
 const deliveryLogsOpen = ref(false);
 const businessNoticeSettings = ref<InstanceType<typeof BusinessNoticeSettingsDialog>>();
 const rows = ref<PublicCert[]>([]);
 const managementTab = ref<'records' | 'audit' | 'handled'>('records');
+const canReview = computed(() => managementTab.value === 'audit' && auth.hasPermi('ra:public-cert:audit'));
 const selectedRows = ref<PublicCert[]>([]);
 const sendingNotice = ref(false);
 const reminderSaving = reactive(new Set<PublicCert['id']>());
@@ -590,8 +605,9 @@ const sessionSaving = ref(false);
 const portalConfigSaving = ref(false);
 const total = ref(0);
 const loading = ref(false);
-const reminderResults = ref<Record<string, BusinessReminderResult>>({});
-const reminderResultsFailed = ref(false);
+const { reminderResults, reminderResultsFailed, refreshReminderResults } = useBusinessReminderResults(
+  'public', () => rows.value.flatMap(row => row.id == null ? [] : [row.id]), () => managementTab.value === 'records'
+);
 
 let listVersion = 0;
 const showSearch = ref(true);
@@ -731,16 +747,6 @@ async function loadList(): Promise<void> {
       }
     }
     rows.value = page.records || page.rows || [];
-    reminderResults.value = {};
-    reminderResultsFailed.value = false;
-    const noticeIds = rows.value.flatMap(row => row.id == null ? [] : [row.id]);
-    if (managementTab.value === 'records' && noticeIds.length) {
-      void getBusinessReminderResults('public', noticeIds).then(response => {
-        if (version === listVersion) reminderResults.value = response.data || {};
-      }).catch(() => {
-        if (version === listVersion) reminderResultsFailed.value = true;
-      });
-    }
     selectedRows.value = [];
     total.value = nextTotal;
   } finally {
@@ -817,6 +823,17 @@ async function openDetail(row: Pick<PublicCert, 'id'>) {
   const data = unwrap<PublicCertDetail>(await getPublicCert(row.id!));
   detail.value = data;
   detailOpen.value = true;
+}
+
+async function removeEditedAttachment(attachment: PublicCertAttachment) {
+  const attachments = formAttachments.value;
+  const confirmed = await ElMessageBox.confirm(`确定删除附件“${attachment.originalName}”吗？`, '删除附件', { type: 'warning' })
+    .then(() => true, () => false);
+  if (!confirmed || !formOpen.value || saving.value || formAttachments.value !== attachments) return;
+  const index = attachments.findIndex((item) => item.id === attachment.id);
+  if (index < 0) return;
+  (form.removedAttachmentIds ??= []).push(attachment.id);
+  attachments.splice(index, 1);
 }
 
 async function submitForm() {
@@ -1041,9 +1058,13 @@ function removeReviewOpinion(opinion: string) {
   updateReviewOpinions(reviewOpinions.value.filter((value) => value !== opinion));
 }
 
-function batchAudit(approve: boolean) {
-  if (managementTab.value !== 'audit' || auditing.value || loading.value) return;
-  const ids = selectedRows.value.filter((row) => row.approvalStatus === 'PENDING').map((row) => row.id!);
+function canAudit(row?: PublicCert): row is PublicCert & { id: NonNullable<PublicCert['id']> } {
+  return canReview.value && row?.id != null && row.approvalStatus === 'PENDING';
+}
+
+function batchAudit(approve: boolean, targets: (PublicCert | undefined)[] = selectedRows.value) {
+  if (!canReview.value || auditing.value || loading.value || reviewOpen.value) return;
+  const ids = targets.filter(canAudit).map((row) => row.id);
   if (!ids.length) return;
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(reviewStorageKey()) || '[]');
@@ -1058,11 +1079,15 @@ function batchAudit(approve: boolean) {
 }
 
 async function confirmBatchAudit() {
-  if (managementTab.value !== 'audit' || auditing.value || !reviewIds.value.length) return;
+  if (!canReview.value || !reviewOpen.value || auditing.value || !reviewIds.value.length) return;
   auditing.value = true;
   try {
     await auditPublicCerts(reviewIds.value, reviewApprove.value, reviewComment.value.trim());
     reviewOpen.value = false;
+    const currentDetailId = detail.value.cert?.id;
+    if (detailOpen.value && currentDetailId != null && reviewIds.value.some((id) => String(id) === String(currentDetailId))) {
+      detailOpen.value = false;
+    }
     ElMessage.success('审核完成');
     await loadList();
   } finally {
@@ -1078,7 +1103,7 @@ async function sendNotice(row: PublicCert) {
     if (!confirmed) return;
     const count = unwrap<number>(await notifyBusinessCertificates('public', [row.id]));
     ElMessage.info(count ? '通知已入队，发送结果请查看提醒结果' : '没有新通知入队，请检查渠道和收件范围');
-    loadList();
+    if (count) void refreshReminderResults();
   } finally {
     sendingNotice.value = false;
   }
@@ -1094,7 +1119,7 @@ async function setReminder(row: PublicCert, enabled: boolean) {
     if (expired && send === undefined) return;
     await setBusinessCertificateReminder('public', id, enabled, send);
     row.reminderEnabled = enabled;
-    if (send) void loadList();
+    if (send) void refreshReminderResults();
   } finally {
     reminderSaving.delete(id);
   }
@@ -1227,23 +1252,6 @@ function approvalType(status?: string) {
   return 'info';
 }
 
-function actionName(action?: string) {
-  return (
-    (
-      {
-        CREATE: '创建',
-        UPDATE: '修改',
-        SUBMIT: '提交审核',
-        APPROVE: '审核通过',
-        REJECT: '审核驳回',
-        ATTACHMENT: '附件',
-        ARCHIVE: '归档',
-        SUPERSEDE: '替换台账版本'
-      } as Record<string, string>
-    )[action || ''] || action
-  );
-}
-
 function formatDateTime(value?: string) {
   return value ? value.replace('T', ' ') : '-';
 }
@@ -1262,6 +1270,11 @@ useRaListRefreshOnReturn(loadList);
 </script>
 
 <style scoped lang="scss">
+.detail-review-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
 .public-cert-page {
   .query-card {
     margin-bottom: 12px;

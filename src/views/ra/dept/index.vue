@@ -347,8 +347,13 @@ const submitForm = () => {
 };
 
 const handleDelete = async (row: RaDeptVO) => {
-  await proxy?.$modal.confirm(`是否确认删除部门"${row.name}"？`);
-  await removeDept([row.id as number | string]);
+  try {
+    await proxy?.$modal.confirm(`是否确认删除部门"${row.name}"？`);
+    await removeDept([row.id as number | string]);
+  } catch {
+    // The request interceptor displays the business rejection.
+    return;
+  }
   proxy?.$modal.msgSuccess('删除成功');
   await getList();
 };

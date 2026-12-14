@@ -5,7 +5,7 @@
       <el-button :disabled="busy" @click="picker?.click()">选择 PFX 压缩包</el-button>
       <span v-if="archive">{{ archive.name }}</span>
       <el-button type="primary" :disabled="!archive || busy" :loading="checking" @click="runPreview">预检</el-button>
-      <el-button type="success" :disabled="!archive || !preview?.eligible || busy" :loading="importing" @click="confirmImport">确认导入</el-button>
+      <el-button type="success" :disabled="!archive || !preview?.eligible || busy" :loading="importing" @click="openImportConfirmation">确认导入</el-button>
     </el-space>
     <el-alert class="legacy-help" title="上传说明" type="info" :closable="false" show-icon>
       <div>上传无需解压密码的 ZIP，包内只放 .pfx 文件。单批最多 50 份，ZIP 不超过 20 MB。</div>
@@ -76,6 +76,24 @@
     </el-table>
     <pagination v-if="ledgerTotal" v-model:page="ledgerPage" v-model:limit="ledgerPageSize" :total="ledgerTotal"
       :auto-scroll="false" @pagination="loadLedger" />
+    <el-dialog v-model="confirmationOpen" title="存量证书导入确认" width="min(520px, 94vw)" append-to-body
+      :close-on-click-modal="!importing" :close-on-press-escape="!importing" :show-close="!importing">
+      <p>本批将写入或补绑 {{ preview?.eligible }} 份证书，请选择本批关联的证书模板。</p>
+      <el-alert v-if="!loadingProfiles && !profiles.length" type="warning" :closable="false"
+        title="暂无可用证书模板，请先在员工加密证书模板准入中开启对应模板" />
+      <el-form v-else label-width="95px" :disabled="importing">
+        <el-form-item label="证书模板" required>
+          <el-select v-model="selectedProfileKey" filterable :loading="loadingProfiles" placeholder="请选择证书模板" style="width: 100%">
+            <el-option v-for="profile in profiles" :key="profileKey(profile)" :value="profileKey(profile)"
+              :label="`${profile.profileName} · ${profile.rootName}`" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="importing" @click="confirmationOpen = false">取消</el-button>
+        <el-button type="primary" :loading="importing" :disabled="!selectedProfile || loadingProfiles" @click="confirmImport">确认导入</el-button>
+      </template>
+    </el-dialog>
     <RaCertDetailDialog ref="certificateDetail" :load-detail="getLegacyEmployeeCertificate" />
     <el-dialog v-model="previewCertificateOpen" title="预检证书详情" width="min(840px, 95vw)" append-to-body
       @closed="previewCertificate = undefined">
@@ -87,7 +105,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue';
 import RaCertDetailDialog from '../components/RaCertDetailDialog.vue';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { ElMessage } from 'element-plus';
+import { listEmployeeEmailCertProfiles, type EmployeeEmailCertProfile } from '@/api/ra/employeeCert';
 import {
   importLegacyEmployeeCerts,
   getLegacyEmployeeCertificate,
@@ -106,7 +125,13 @@ const preview = ref<LegacyPreview>();
 const lastResult = ref<LegacyImportResult>();
 const checking = ref(false);
 const importing = ref(false);
-const busy = computed(() => checking.value || importing.value);
+const confirmationOpen = ref(false);
+const loadingProfiles = ref(false);
+const profiles = ref<EmployeeEmailCertProfile[]>([]);
+const selectedProfileKey = ref('');
+const profileKey = (profile: EmployeeEmailCertProfile) => `${profile.rootId}:${profile.profileId}`;
+const selectedProfile = computed(() => profiles.value.find((profile) => profileKey(profile) === selectedProfileKey.value));
+const busy = computed(() => checking.value || importing.value || confirmationOpen.value || loadingProfiles.value);
 const previewFilter = ref('');
 const previewPage = ref(1);
 const previewPageSize = ref(30);
@@ -179,25 +204,36 @@ async function runPreview() {
   }
 }
 
+async function openImportConfirmation() {
+  if (!archive.value || !preview.value?.eligible || busy.value) return;
+  selectedProfileKey.value = '';
+  profiles.value = [];
+  loadingProfiles.value = true;
+  try {
+    const response = await listEmployeeEmailCertProfiles();
+    profiles.value = (response.data ?? []).filter((profile) => profile.enabled && !profile.algorithmRestriction);
+    confirmationOpen.value = true;
+  } finally {
+    loadingProfiles.value = false;
+  }
+}
+
 async function confirmImport() {
   const file = archive.value;
   const result = preview.value;
-  if (!file || !result?.eligible || busy.value) return;
+  const profile = selectedProfile.value;
+  if (!confirmationOpen.value || !file || !result?.eligible || !profile || importing.value) return;
   importing.value = true;
   try {
-    await ElMessageBox.confirm(`本批将写入或补绑 ${result.eligible} 份证书。离职和待核对记录可在下方筛选。`, '确认导入员工存量证书', {
-      confirmButtonText: '确认导入',
-      cancelButtonText: '取消',
-      type: 'warning'
-    });
-    const response = await importLegacyEmployeeCerts(file, result.token);
+    const response = await importLegacyEmployeeCerts(file, result.token, profile.rootId, profile.profileId);
+    confirmationOpen.value = false;
     lastResult.value = response.data;
     archive.value = undefined;
     ledgerFilter.value = '';
     ledgerPage.value = 1;
     await loadLedger();
   } catch {
-    // Cancel keeps the preview available. The request interceptor handles API errors.
+    // A failed import keeps the archive and preview available.
   } finally {
     importing.value = false;
   }

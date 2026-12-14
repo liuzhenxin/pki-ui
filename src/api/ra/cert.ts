@@ -38,6 +38,7 @@ export interface RaCertSummary {
   statusName: string;
   keySource?: string;
   pkcs12Available?: boolean;
+  employeeP12Available?: boolean;
   keyRecoveryAvailable?: boolean;
 }
 
@@ -168,4 +169,12 @@ export function recoverRaKey(id: string | number, data: RaCertRecoverPayload): P
     method: 'post',
     data
   }) as any;
+}
+
+export function downloadRaKmcP12(id: string | number, password: string) {
+  return request<unknown, Result<{ fileBase64?: string; fileName?: string }>>({
+    url: `/ra/v1/certs/${id}/kmc-p12`,
+    method: 'post',
+    data: { password }
+  });
 }

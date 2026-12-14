@@ -1104,11 +1104,25 @@ const hasPermission = (permission: string) => {
   const permissions = userStore.permissions || [];
   return permissions.includes('*:*:*') || permissions.includes(permission);
 };
-const filteredRaActions = computed(() =>
-  raActions.filter((action) =>
-    hasPermission(action.permission) && (!action.requiresRoute || router.getRoutes().some((route) => route.path === action.path))
-  )
-);
+const filteredRaActions = computed(() => {
+  const auditorRoute = router.getRoutes().find((route) => route.meta.raAuditorManagement === true);
+  const actions = auditorRoute
+    ? [
+        ...raActions,
+        {
+          title: '审计员管理',
+          desc: '维护 RA 审计员账号',
+          path: auditorRoute.path,
+          icon: 'Avatar',
+          permission: 'ra:audit:manager',
+          requiresRoute: true
+        }
+      ]
+    : raActions;
+  return actions.filter(
+    (action) => hasPermission(action.permission) && (!action.requiresRoute || router.getRoutes().some((route) => route.path === action.path))
+  );
+});
 
 const kdsMetrics = [
   { label: '运营', value: '状态与告警', icon: 'Monitor', type: 'primary' },

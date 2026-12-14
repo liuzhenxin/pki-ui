@@ -104,3 +104,17 @@ export function testRaCaConnection(id: number | string): Promise<Result<RaCaConn
 export function syncRaCaInstance(id: number | string): Promise<Result<RaCaSyncResult>> {
   return request({ url: `/ra/v1/ca-instances/${id}/sync`, method: 'post' }) as any;
 }
+
+export interface RaCaSyncSettings {
+  enabled: boolean;
+  interval: number;
+  unit: 'MINUTES' | 'HOURS';
+}
+
+export function getRaCaSyncSettings(): Promise<Result<RaCaSyncSettings>> {
+  return request({ url: '/ra/v1/ca-instances/sync-settings', method: 'get' }) as any;
+}
+
+export function saveRaCaSyncSettings(data: RaCaSyncSettings): Promise<Result<RaCaSyncSettings>> {
+  return request({ url: '/ra/v1/ca-instances/sync-settings', method: 'put', data }) as any;
+}

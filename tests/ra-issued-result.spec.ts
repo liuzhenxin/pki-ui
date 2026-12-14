@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { compileScript, compileStyle, parse } from '@vue/compiler-sfc';
+import { compileScript, compileStyle, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compileString } from 'sass';
@@ -202,4 +202,78 @@ test('narrow viewport wraps actions and keeps the footer outside the certificate
     element.scrollTop = element.scrollHeight;
   });
   expect(await footerOffset()).toBeCloseTo(before, 0);
+});
+
+
+test('USB and file issuance carry the selected signing key size and keep CSR and KMC parameters separate', async () => {
+  const filename = directory + '/index.vue';
+  const compiled = compileScript(issue, { id: 'signing-parameters' });
+  expect(compileTemplate({ source: issue.template!.content, filename, id: 'signing-parameters',
+    compilerOptions: { bindingMetadata: compiled.bindings } }).errors).toEqual([]);
+  const params = issue.template!.content.slice(issue.template!.content.indexOf('class="issue-info-grid issue-validity-grid"'),
+    issue.template!.content.indexOf('class="csr-form-item"'));
+  expect(params).toMatch(/生效时间[\s\S]*有效期[\s\S]*模板上限[\s\S]*签发CA到期时间[\s\S]*密钥长度[\s\S]*label="到期时间"/);
+
+  expect(params).toContain('v-if="issueValidityPreview.expiry" label="到期时间"');
+
+  const source = issue.scriptSetup!.content;
+  const fn = ts.transpileModule(source.slice(source.indexOf('function submitIssue()'), source.indexOf('function closeIssueDialog')),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const init = new Function('context', `with (context) { ${fn}; return submitIssue; }`);
+  for (const scenario of [
+    { source: 'usb_key', algorithm: 'RSA', size: 4096 },
+    { source: 'usb_key', algorithm: 'SM2', size: 256 },
+    { source: 'file', algorithm: 'RSA', size: 4096 },
+    { source: 'usb_key', algorithm: 'RSA', size: 4096, denied: true },
+    { source: 'usb_key', algorithm: 'RSA', size: 4096, empty: true },
+    { source: 'csr' },
+    { source: 'file', kmc: true, algorithm: 'RSA', size: 4096 }
+  ]) {
+    let submission: Promise<void> | undefined;
+    const calls: any[] = [];
+    const errors: string[] = [];
+    const keys: any[][] = [];
+    const stop = new Error('stop after request capture');
+    const submit = init({
+      current: { value: { businessType: 'cert_apply', businessId: 1,
+        generatedKeyOptions: scenario.algorithm ? { algorithm: scenario.algorithm, sizes: [scenario.size] } : undefined } },
+      issueFormRef: { value: { validate: (callback: any) => (submission = callback(true)) } },
+      issueForm: { issueType: scenario.source, generatedKeySize: scenario.size, kmcKeySize: scenario.size,
+        provider: 'GM3000', device: 'Device', appName: 'App', containerName: 'Container', pin: 'test', csr: 'existing-csr',
+        fileFormat: 'PKCS12', filePassword: 'test-only' },
+      isPostQuantumUpdate: { value: false }, isCertUpdate: { value: false }, isRsaKmcEncryption: { value: !!scenario.kmc },
+      showGeneratedKeySize: { value: !scenario.kmc && scenario.source !== 'csr' }, generatedKeySizeError: { value: '' },
+      validateIssueExtensions: () => true, getIssueValidity: () => ({}), issueValidityRequest: () => ({}),
+      resolveIssueSubject: () => 'CN=Fixture', buildIssueExtensionsPayload: () => undefined,
+      rsaKmcKeyRequest: () => ({ keyAlgorithm: 'RSA', keySize: 4096 }),
+      submitLoading: { value: false }, issueStep: { value: '' },
+      withTimeout: (promise: Promise<any>) => promise,
+      getSkfClient: async () => ({ createPKCS10: async (...args: any[]) => {
+        keys.push(args);
+        if (scenario.denied) throw new Error('设备不支持该长度');
+        return { pem: scenario.empty ? '' : 'mock-device-csr' };
+      } }),
+      ElMessage: { error: (message: string) => errors.push(message) },
+      issueRaCert: async (_type: string, _id: number, request: unknown) => { calls.push(request); throw stop; }
+    });
+    submit();
+    if (scenario.source === 'usb_key') {
+      if (scenario.denied || scenario.empty) {
+        await submission;
+        expect(calls).toEqual([]);
+        expect(errors[0]).toMatch(/RSA 4096.*(设备不支持该长度|设备未返回 CSR)/);
+      } else {
+        await expect(submission).rejects.toBe(stop);
+        expect(calls[0].csr).toBe('mock-device-csr');
+      }
+      expect(keys[0].slice(4, 6)).toEqual([scenario.algorithm, scenario.size]);
+    } else {
+      await expect(submission).rejects.toBe(stop);
+      expect(keys).toEqual([]);
+    }
+    if (!scenario.denied && !scenario.empty) {
+      expect(calls[0].keyAlgorithm).toBe(scenario.algorithm);
+      expect(calls[0].keySize).toBe(scenario.size);
+    }
+  }
 });

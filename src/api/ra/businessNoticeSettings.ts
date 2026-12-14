@@ -46,12 +46,14 @@ export interface BusinessDeliveryLog {
   sendTime?: string;
   timelineTime?: string;
   approvalStatus?: string;
+  approvalAuditId?: string;
   message?: string;
   gatewayTraceId?: string;
   eventId?: string;
   eventTime?: string;
   role?: string;
   skipReason?: string;
+  duplicateOwner?: boolean;
   certificateAvailable?: boolean;
 }
 

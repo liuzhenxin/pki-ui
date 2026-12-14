@@ -3,21 +3,27 @@
     <template v-for="(item, index) in modelValue" :key="item.type + index">
       <!-- Handle standard single values -->
       <el-form-item
-        :label="getFieldMeta(item.type).label"
+        :label="manageOccurrences && occurrenceIndex(index) > 0 ? '' : getFieldMeta(item.type).label"
         :prop="propPrefix ? `${propPrefix}.${index}.value` : `${index}.value`"
         :rules="getRules(item)"
       >
-        <template v-if="getFieldMeta(item.type).isSelect">
-          <el-select v-if="item.type === 'country'" v-model="item.value" placeholder="请选择国家" style="width: 100%" clearable>
-            <el-option label="中国 (CN)" value="CN" />
-            <el-option label="中国香港 (HK)" value="HK" />
-            <el-option label="中国澳门 (MO)" value="MO" />
-            <el-option label="中国台湾 (TW)" value="TW" />
-          </el-select>
-        </template>
-        <template v-else>
-          <el-input v-model="item.value" :placeholder="`请输入${getFieldMeta(item.type).label}`" clearable />
-        </template>
+        <div class="subject-value" :class="{ 'subject-value-row': manageOccurrences }">
+          <template v-if="getFieldMeta(item.type).isSelect && !expressionValues && item.fixedValue === undefined">
+            <el-select v-if="item.type === 'country'" v-model="item.value" placeholder="请选择国家" style="width: 100%" clearable>
+              <el-option label="中国 (CN)" value="CN" />
+              <el-option label="中国香港 (HK)" value="HK" />
+              <el-option label="中国澳门 (MO)" value="MO" />
+              <el-option label="中国台湾 (TW)" value="TW" />
+            </el-select>
+          </template>
+          <template v-else>
+            <el-input v-model="item.value" :placeholder="expressionValues ? '请输入固定值或员工变量' : `请输入${getFieldMeta(item.type).label}`" :readonly="item.fixedValue !== undefined" :clearable="item.fixedValue === undefined" />
+          </template>
+          <el-button v-if="canRemove(item, index)" link type="danger" icon="Delete" :aria-label="'移除' + getFieldMeta(item.type).label" @click="removeOccurrence(index)" />
+        </div>
+      </el-form-item>
+      <el-form-item v-if="canAdd(item, index)">
+        <el-button type="primary" link icon="Plus" @click="addOccurrence(item, index)">添加{{ getFieldMeta(item.type).label }}</el-button>
       </el-form-item>
     </template>
   </div>
@@ -30,6 +36,10 @@ export interface SubjectItem {
   maxOccurs?: number;
   value?: string;
   regex?: string;
+  minimumCount?: number;
+  fixedValue?: string;
+  originalType?: string | { oid?: string; description?: string; name?: string };
+  sourceIndex?: number;
 }
 
 // Map x509 component types to corresponding short codes and translations
@@ -85,14 +95,45 @@ export const sortSubjectItems = (items: SubjectItem[]) => {
 </script>
 
 <script setup lang="ts">
-import { computed } from 'vue';
-
 const props = defineProps<{
   modelValue: Array<SubjectItem>;
   propPrefix?: string;
+  manageOccurrences?: boolean;
+  expressionValues?: boolean;
 }>();
 
-const emit = defineEmits(['update:modelValue']);
+const emit = defineEmits<{ 'update:modelValue': [items: SubjectItem[]] }>();
+
+function occurrenceIndex(index: number) {
+  return props.modelValue.slice(0, index).filter((item) => item.type === props.modelValue[index].type).length;
+}
+
+function countOccurrences(item: SubjectItem) {
+  return props.modelValue.filter((row) => row.type === item.type).length;
+}
+
+function canAdd(item: SubjectItem, index: number) {
+  return props.manageOccurrences && item.fixedValue === undefined && countOccurrences(item) < (item.maxOccurs ?? 1)
+    && !props.modelValue.slice(index + 1).some((row) => row.type === item.type);
+}
+
+function canRemove(item: SubjectItem, index: number) {
+  const min = item.minimumCount ?? 1;
+  return props.manageOccurrences && item.fixedValue === undefined && occurrenceIndex(index) >= min
+    && countOccurrences(item) > Math.max(1, min);
+}
+
+function addOccurrence(item: SubjectItem, index: number) {
+  if (!canAdd(item, index)) return;
+  const items = [...props.modelValue];
+  items.splice(index + 1, 0, { ...item, value: '', minOccurs: 0, sourceIndex: undefined });
+  emit('update:modelValue', items);
+}
+
+function removeOccurrence(index: number) {
+  const item = props.modelValue[index];
+  if (item && canRemove(item, index)) emit('update:modelValue', props.modelValue.filter((_, position) => index !== position));
+}
 
 const getFieldMeta = (type: string) => typeMapping[type] || { label: type, key: type.toUpperCase() };
 
@@ -111,7 +152,7 @@ const getRules = (item: SubjectItem) => {
   }
 
   // 2. Regex validation
-  if (item.regex) {
+  if (item.regex && !props.expressionValues) {
     if (item.regex === ':FQDN') {
       rules.push({
         pattern: FQDN_REGEX,
@@ -161,6 +202,12 @@ const getRules = (item: SubjectItem) => {
 
 <style scoped>
 .cert-subject-container {
+  width: 100%;
+}
+.subject-value { display: contents; }
+.subject-value-row {
+  display: flex;
+  gap: 8px;
   width: 100%;
 }
 </style>

@@ -44,6 +44,7 @@ export interface PublicCertEmployee {
 }
 
 export interface PublicCert {
+  removedAttachmentIds?: (number | string)[];
   id?: number | string;
   version?: number;
   certTypeId?: number | string;
@@ -99,6 +100,8 @@ export interface PublicCertAttachment {
 
 export interface PublicCertAuditLog {
   id: number | string;
+  certificateId?: number | string;
+  revision?: boolean;
   action: string;
   operatorName?: string;
   comment?: string;

@@ -144,7 +144,7 @@ function openCertificate(row: BusinessDeliveryLog) {
   emit('certificate', row.certificateId);
 }
 function channelName(channel: string) {
-  return ({ email: '邮件', dingtalk: '钉钉', suppressed: '过期提醒' } as Record<string, string>)[channel] || channel;
+  return ({ email: '邮件', dingtalk: '钉钉' } as Record<string, string>)[channel] || channel;
 }
 const rows = ref<BusinessDeliveryLog[]>([]);
 const timelineEntries = computed(() => mergeBusinessNoticeTimeline(props.auditEntries || [], rows.value));

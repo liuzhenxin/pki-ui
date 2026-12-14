@@ -8,9 +8,13 @@
     :close-on-press-escape="!submitting"
     :show-close="!submitting"
   >
-    <el-descriptions v-loading="loading" :column="1" border>
-      <el-descriptions-item label="发送对象">{{ target }}</el-descriptions-item>
-      <el-descriptions-item v-if="options?.recipients?.length" label="发送用户">
+    <el-descriptions v-loading="loading" :column="1" :label-width="96" class="distribution-summary" border>
+      <el-descriptions-item>
+        <template #label><span class="summary-label" title="发送对象">发送对象</span></template>
+        {{ target }}
+      </el-descriptions-item>
+      <el-descriptions-item v-if="options?.recipients?.length">
+        <template #label><span class="summary-label" title="发送用户">发送用户</span></template>
         <ul class="recipient-list">
           <li v-for="(user, index) in options.recipients" :key="index">
             {{ user.name || '-' }}（{{ user.domainAccount || '-' }}）{{ user.email ? ' · ' + user.email : '' }}
@@ -18,8 +22,14 @@
         </ul>
       </el-descriptions-item>
       <el-descriptions-item v-if="options?.profileName" label="签发模板">{{ options.profileName }}</el-descriptions-item>
-      <el-descriptions-item v-if="options?.count" label="证书数量">{{ options.count }}</el-descriptions-item>
-      <el-descriptions-item v-if="!noticeMode" label="发送渠道">{{ singleChannelLabel || (retryOnly ? '仅钉钉' : messageType === 'MIXED' ? '邮件、钉钉' : messageType === 'TEXT' ? '邮件' : '-') }}</el-descriptions-item>
+      <el-descriptions-item v-if="options?.count">
+        <template #label><span class="summary-label" title="证书数量">证书数量</span></template>
+        {{ options.count }}
+      </el-descriptions-item>
+      <el-descriptions-item v-if="!noticeMode">
+        <template #label><span class="summary-label" title="发送渠道">发送渠道</span></template>
+        {{ singleChannelLabel || configuredChannelLabel || (retryOnly ? '仅钉钉' : messageType === 'MIXED' ? '邮件、钉钉' : messageType === 'TEXT' ? '邮件' : '-') }}
+      </el-descriptions-item>
       <el-descriptions-item v-if="options?.retryDingtalkCount && certificateChannel !== 'DINGTALK'" label="补发钉钉">
         {{ options.retryDingtalkCount }} 条邮件已成功，不再发邮件
       </el-descriptions-item>
@@ -44,14 +54,16 @@
           <el-option v-for="scheme in options.schemes" :key="scheme.id" :value="scheme.id"
             :label="scheme.name + (options.retryDingtalkCount ? '（原方案）' : scheme.id === options.defaultSchemeId ? '（默认）' : '')" />
         </el-select>
+        <div v-if="certificateChannel === 'DINGTALK'" class="el-upload__tip dingtalk-delivery-tip">{{ boundDeliveryNote }}</div>
       </el-form-item>
-      <el-form-item v-for="section in boundSummary" :key="section.label" :label="section.label">
+      <el-form-item v-for="(section, sectionIndex) in boundSummary" :key="section.label" :label="section.label">
         <ul class="scheme-lines">
           <li v-for="(line, index) in section.lines" :key="index">{{ line }}</li>
+          <li v-if="certificateChannel === 'DINGTALK' && sectionIndex === 0" class="el-upload__tip dingtalk-delivery-tip">{{ boundDeliveryNote }}</li>
         </ul>
         <div v-if="section.note" class="el-upload__tip">{{ section.note }}</div>
       </el-form-item>
-      <p v-if="boundDeliveryNote" class="el-upload__tip">{{ boundDeliveryNote }}</p>
+      <p v-if="boundDeliveryNote && (certificateChannel !== 'DINGTALK' || (!boundSummary.length && !options.schemes?.length))" class="el-upload__tip">{{ boundDeliveryNote }}</p>
       <el-form-item v-if="!noticeMode && certificateChannel !== 'DINGTALK' && messageType && !retryOnly && !chosenScheme?.groups?.length" label="邮件附件">
         <div v-if="messageType === 'TEXT'" class="attachment-picker">
           <el-tooltip content="纯文本方案不能上传附件" placement="top">
@@ -128,6 +140,15 @@ const singleChannelLabel = computed(() => certificateChannel.value === 'EMAIL' ?
 const chosenScheme = computed(() => options.value?.schemes?.find(scheme => scheme.id === schemeId.value));
 const messageType = computed(() => options.value?.schemes?.length ? chosenScheme.value?.messageType : options.value?.messageType);
 const retryOnly = computed(() => !!options.value?.retryDingtalkCount && options.value.retryDingtalkCount === options.value.count);
+const configuredChannelLabel = computed(() => {
+  const groups = chosenScheme.value?.groups;
+  if (!groups?.some(group => group.email !== undefined)) return '';
+  const email = groups.some(group => group.email);
+  const ding = groups.some(group => group.dingtalk);
+  if (email && ding) return groups.some(group => group.linked)
+    ? '邮件、钉钉（先邮件后钉钉）' : '邮件、钉钉（独立发送）';
+  return email ? '仅邮件' : ding ? '仅钉钉' : '';
+});
 const attachments = ref<UploadUserFile[]>([]);
 let selected: EmployeeDistributionSelection;
 let targetTaskNo: string | undefined;
@@ -135,7 +156,7 @@ let targetTaskNo: string | undefined;
 const boundSummary = computed(() => {
   const groups = chosenScheme.value?.groups;
   if (!groups?.length) return [];
-  const emailGroups = certificateChannel.value === 'DINGTALK' ? [] : groups.filter(group => !group.retryOnly);
+  const emailGroups = certificateChannel.value === 'DINGTALK' ? [] : groups.filter(group => group.email ?? !group.retryOnly);
   const summaries: { label: string; lines: string[]; note?: string }[] = [
     {
       label: '分发模板',
@@ -158,7 +179,8 @@ const boundSummary = computed(() => {
 const boundDeliveryNote = computed(() => {
   if (certificateChannel.value === 'DINGTALK') return '本次仅发送钉钉通知';
   if (!boundSummary.value.length || certificateChannel.value === 'EMAIL') return '';
-  if (selected.freshBatch) return '本次新建分发批次，已分发的证书也会重新发送。每位员工的邮件受理成功后发送钉钉，邮件失败则跳过钉钉。';
+  if (selected.freshBatch) return '本次新建分发批次，已分发的证书也会重新发送。'
+    + (!configuredChannelLabel.value ? '每位员工的邮件受理成功后发送钉钉，邮件失败则跳过钉钉。' : '');
   if (retryOnly.value) return '按原分发记录中的钉钉文案补发。';
   const mailRetry = '邮件明确失败后，可按当前启用的分发模板重新发送。';
   return options.value?.retryDingtalkCount
@@ -226,6 +248,7 @@ async function submit() {
       : certificateChannel.value === 'EMAIL' ? '仅发送证书邮件'
       : certificateChannel.value === 'DINGTALK' ? '本次仅发送钉钉通知'
       : retryOnly.value ? '按原方案补发钉钉，不重复发邮件'
+      : configuredChannelLabel.value ? `发送渠道为${configuredChannelLabel.value}`
       : type === 'TEXT' ? '发送纯文本邮件'
         : `分发证书邮件和钉钉消息${scheme.groups?.length ? '' : `（ZIP 内含证书及 ${files.length} 个附件）`}${!scheme.groups?.length && options.value.retryDingtalkCount ? '，邮件已成功的只补发钉钉' : ''}`;
     const confirmed = await ElMessageBox.confirm(
@@ -261,6 +284,17 @@ defineExpose({ open });
 </script>
 
 <style scoped>
+.distribution-summary :deep(.el-descriptions__table) {
+  table-layout: fixed;
+}
+
+.summary-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .recipient-list {
   max-height: 144px;
   overflow: auto;
@@ -276,6 +310,12 @@ defineExpose({ open });
   padding-left: 18px;
   overflow-wrap: anywhere;
   text-align: left;
+}
+
+.dingtalk-delivery-tip {
+  margin-top: 2px;
+  line-height: 1.5;
+  list-style: none;
 }
 
 .attachment-picker {

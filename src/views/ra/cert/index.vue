@@ -86,8 +86,8 @@
                 <el-dropdown-item command="cer">CER 证书 (.cer)</el-dropdown-item>
                 <el-dropdown-item command="der">DER 证书 (.der)</el-dropdown-item>
                 <el-dropdown-item command="p7b">P7B 证书链 (.p7b)</el-dropdown-item>
-                <el-dropdown-item v-if="isKmcCertificate(row)" command="p12" divided :disabled="!canRecoverKey(row)">下载 P12 (.p12)</el-dropdown-item>
-                <el-dropdown-item v-else command="pfx" divided>PFX 证书包 (.pfx)</el-dropdown-item>
+                <el-dropdown-item v-if="isKmcCertificate(row) || row.employeeP12Available" command="p12" divided :disabled="!canExportP12(row)">下载 P12 (.p12)</el-dropdown-item>
+                <el-dropdown-item v-if="!isKmcCertificate(row)" command="pfx" divided>PFX 证书包 (.pfx)</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </CertRowAction>
@@ -107,7 +107,7 @@
       @download="saveBlob"
     />
 
-    <el-dialog v-model="pkcs12Open" :title="selectedCert && isKmcCertificate(selectedCert) ? '下载 P12' : '导出 PFX'" width="480px" append-to-body @closed="resetPkcs12Form">
+    <el-dialog v-model="pkcs12Open" :title="selectedCert && canExportP12(selectedCert) ? '下载 P12' : '导出 PFX'" width="480px" append-to-body @closed="resetPkcs12Form">
       <el-alert type="warning" :closable="false" show-icon title="PKCS#12 包含证书私钥，请设置高强度导出口令并妥善保管。" />
       <el-form ref="pkcs12FormRef" :model="pkcs12Form" :rules="pkcs12Rules" label-width="92px" class="pkcs12-form">
         <el-form-item label="证书序列号">
@@ -252,6 +252,7 @@ import { ElMessage, FormInstance, FormRules } from 'element-plus';
 import {
   downloadRaCert,
   downloadRaManagedPfx,
+  downloadRaKmcP12,
   packageRaCertPfx,
   getRaCertFilterOptions,
   type RaCertFilterOption,
@@ -506,6 +507,10 @@ function canRecoverKey(row: RaCertSummary) {
   return isKmcCertificate(row) && row.keyRecoveryAvailable !== false;
 }
 
+function canExportP12(row: RaCertSummary) {
+  return canRecoverKey(row) || row.employeeP12Available === true;
+}
+
 function openIntranetCertLedger(row: RaCertSummary) {
   const location = intranetCertSyncLocation(router, row.id);
   if (!location) return ElMessage.warning('未找到内网证书管理入口');
@@ -529,10 +534,10 @@ function statusName(status?: RaCertStatus) {
 
 async function handleDownload(format: string, row: RaCertSummary) {
   if (format === 'p12' || format === 'pfx') {
-    if (isKmcCertificate(row) && (format !== 'p12' || !canRecoverKey(row))) return;
+    if (format === 'p12' ? !canExportP12(row) : isKmcCertificate(row)) return;
     selectedCert.value = row;
     if (format === 'p12') {
-      if (isKmcCertificate(row)) pkcs12Open.value = true;
+      pkcs12Open.value = true;
       return;
     }
     if (row.pkcs12Available) pkcs12Open.value = true;
@@ -558,10 +563,8 @@ async function submitPkcs12Export() {
   pkcs12Loading.value = true;
   try {
     const certificate = selectedCert.value;
-    if (isKmcCertificate(certificate)) {
-      const recovered = unwrapData<any>(await recoverRaKey(certificate.id, {
-        issueType: 'file', filePassword: pkcs12Form.password, fileFormat: 'PKCS12'
-      }));
+    if (canExportP12(certificate)) {
+      const recovered = unwrapData<any>(await downloadRaKmcP12(certificate.id, pkcs12Form.password));
       const { blob, filename } = recoveredPkcs12(recovered, certificate.serialNumber);
       saveBlob(blob, filename);
     } else {

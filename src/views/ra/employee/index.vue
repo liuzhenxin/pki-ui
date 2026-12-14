@@ -314,7 +314,9 @@
               <el-table-column label="上传时间" min-width="145">
                 <template #default="{ row }">{{ employeeDetailTime(row.sendTime) }}</template>
               </el-table-column>
-              <el-table-column label="操作人" prop="operator" min-width="88" />
+              <el-table-column label="操作人" min-width="88" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.operatorUsername || '—' }}</template>
+              </el-table-column>
               <el-table-column label="结果" min-width="88">
                 <template #default="{ row }">
                   <el-tag :type="row.sendStatus === 1 ? 'success' : row.sendStatus === 2 ? 'danger' : 'info'" :title="row.errorMessage">

@@ -32,6 +32,9 @@
         <el-col :span="1.5">
           <el-button icon="Refresh" plain @click="getList">刷新</el-button>
         </el-col>
+        <el-col :span="1.5">
+          <el-button v-hasPermi="['ra:ca:sync']" icon="Setting" plain :loading="syncSettingsLoading" @click="openSyncSettings">同步设置</el-button>
+        </el-col>
       </el-row>
 
       <el-alert
@@ -76,39 +79,47 @@
         <el-table-column label="最后同步" prop="lastSyncTime" width="180">
           <template #default="scope">{{ scope.row.lastSyncTime || '-' }}</template>
         </el-table-column>
-        <el-table-column label="操作" fixed="right" width="360">
+        <el-table-column label="操作" fixed="right" width="170" align="center">
           <template #default="scope">
-            <el-button v-hasPermi="['ra:ca:modify']" link type="primary" icon="Edit" @click="handleEdit(scope.row)">编辑</el-button>
-            <el-button
+            <div class="instance-actions">
+            <el-tooltip content="编辑" placement="top">
+              <el-button v-hasPermi="['ra:ca:modify']" link type="primary" icon="Edit" aria-label="编辑" @click="handleEdit(scope.row)" />
+            </el-tooltip>
+            <el-tooltip content="连接测试" placement="top">
+              <el-button
               v-hasPermi="['ra:ca:test']"
               link
               type="success"
               icon="Connection"
+              aria-label="连接测试"
               :loading="testingId === scope.row.id"
               @click="handleTest(scope.row)"
-            >
-              测试
-            </el-button>
-            <el-button
+              />
+            </el-tooltip>
+            <el-tooltip content="立即同步" placement="top">
+              <el-button
               v-hasPermi="['ra:ca:sync']"
               link
               type="warning"
               icon="Refresh"
+              aria-label="立即同步"
               :disabled="scope.row.status === 'RETIRED'"
               :loading="syncingId === scope.row.id"
               @click="handleSync(scope.row)"
-            >
-              同步
-            </el-button>
+              />
+            </el-tooltip>
+            <el-tooltip content="删除" placement="top">
+              <el-button v-hasPermi="['ra:ca:remove']" link type="danger" icon="Delete" aria-label="删除"
+                @click="handleCommand('remove', scope.row)" />
+            </el-tooltip>
             <el-dropdown
-              v-hasPermi="['ra:ca:default', 'ra:ca:status', 'ra:ca:remove']"
-              class="instance-more-action"
+              v-if="hasInstanceSettings(scope.row)"
               trigger="click"
               @command="(command) => handleCommand(command, scope.row)"
             >
-              <el-button link type="primary"
-                >更多<el-icon class="el-icon--right"><ArrowDown /></el-icon
-              ></el-button>
+              <el-tooltip content="业务状态及默认CA" placement="top">
+                <el-button link type="primary" icon="Operation" aria-label="业务状态及默认CA" />
+              </el-tooltip>
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item
@@ -125,16 +136,37 @@
                     >暂停新业务</el-dropdown-item
                   >
                   <el-dropdown-item v-if="scope.row.status === 'SUSPENDED'" v-hasPermi="['ra:ca:status']" command="RETIRED">退役</el-dropdown-item>
-                  <el-dropdown-item v-hasPermi="['ra:ca:remove']" divided command="remove">删除</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
+            </div>
           </template>
         </el-table-column>
       </el-table>
 
       <pagination v-show="total > 0" v-model:page="queryParams.pageNum" v-model:limit="queryParams.pageSize" :total="total" @pagination="getList" />
     </el-card>
+
+    <el-dialog v-model="syncSettingsOpen" title="CA模板自动同步设置" width="min(460px, 94vw)" append-to-body>
+      <el-form label-width="100px">
+        <el-form-item label="自动同步">
+          <el-switch v-model="syncSettings.enabled" />
+        </el-form-item>
+        <el-form-item label="同步间隔">
+          <el-input-number v-model="syncSettings.interval" :min="1" :max="2147483647" :step="1" :precision="0" />
+        </el-form-item>
+        <el-form-item label="时间单位">
+          <el-select v-model="syncSettings.unit">
+            <el-option label="分钟" value="MINUTES" />
+            <el-option label="小时" value="HOURS" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="syncSettingsSaving" @click="syncSettingsOpen = false">取消</el-button>
+        <el-button type="primary" :loading="syncSettingsSaving" @click="saveSyncSettings">保存</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="instanceDialog.visible" :title="instanceDialog.title" width="720px" append-to-body>
       <el-form ref="instanceFormRef" :model="instanceForm" :rules="instanceRules" label-width="125px">
@@ -211,20 +243,22 @@
 <script setup name="RaCaInstance" lang="ts">
 import { useRaListRefreshOnReturn } from '@/hooks/useRaListRefreshOnReturn';
 import { reactive, ref } from 'vue';
-import { ArrowDown } from '@element-plus/icons-vue';
+import auth from '@/plugins/auth';
 import { ElMessage, ElMessageBox, FormInstance, FormRules } from 'element-plus';
 import {
   getRaCaInstance,
+  getRaCaSyncSettings,
   modifyRaCaInstance,
   pageRaCaInstance,
   removeRaCaInstance,
   saveRaCaInstance,
+  saveRaCaSyncSettings,
   setDefaultRaCaInstance,
   syncRaCaInstance,
   testRaCaConnection,
   updateRaCaInstanceStatus
 } from '@/api/ra/caInstance';
-import type { RaCaConnectionTest, RaCaInstance, RaCaInstanceQuery, RaCaStatus } from '@/api/ra/caInstance';
+import type { RaCaConnectionTest, RaCaInstance, RaCaInstanceQuery, RaCaStatus, RaCaSyncSettings } from '@/api/ra/caInstance';
 
 const loading = ref(false);
 const saving = ref(false);
@@ -234,6 +268,40 @@ const total = ref(0);
 const instanceList = ref<RaCaInstance[]>([]);
 const queryFormRef = ref<FormInstance>();
 const instanceFormRef = ref<FormInstance>();
+const syncSettingsOpen = ref(false);
+const syncSettingsLoading = ref(false);
+const syncSettingsSaving = ref(false);
+const syncSettings = reactive<RaCaSyncSettings>({ enabled: false, interval: 1, unit: 'HOURS' });
+
+async function openSyncSettings() {
+  syncSettingsLoading.value = true;
+  try {
+    Object.assign(syncSettings, unwrap(await getRaCaSyncSettings()));
+    syncSettingsOpen.value = true;
+  } finally {
+    syncSettingsLoading.value = false;
+  }
+}
+
+async function saveSyncSettings() {
+  if (!Number.isInteger(syncSettings.interval) || syncSettings.interval < 1) {
+    ElMessage.warning('请输入正整数同步间隔');
+    return;
+  }
+  syncSettingsSaving.value = true;
+  try {
+    await saveRaCaSyncSettings({ ...syncSettings });
+    syncSettingsOpen.value = false;
+    ElMessage.success('同步设置已保存');
+  } finally {
+    syncSettingsSaving.value = false;
+  }
+}
+
+function hasInstanceSettings(row: RaCaInstance) {
+  return (row.status === 'ACTIVE' && row.defaultForApply !== 1 && auth.hasPermi('ra:ca:default'))
+    || ((row.status !== 'ACTIVE' || row.defaultForApply !== 1) && auth.hasPermi('ra:ca:status'));
+}
 
 const queryParams = reactive<RaCaInstanceQuery>({ pageNum: 1, pageSize: 10, keyword: '', status: '', mode: '' });
 const instanceDialog = reactive({ visible: false, title: '' });
@@ -395,9 +463,14 @@ useRaListRefreshOnReturn(getList);
 </script>
 
 <style scoped>
-.instance-more-action {
-  margin-left: 12px;
-  vertical-align: middle;
+.instance-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.instance-actions > :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 .mb8 {
   margin-bottom: 8px;

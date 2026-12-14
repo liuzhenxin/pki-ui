@@ -6,16 +6,17 @@ export interface RaNotification {
   notificationType: string;
   title: string;
   content: string;
-  recipientId?: number | string;
+  recipientDisplay?: string;
   recipientEmail?: string;
   recipientPhone?: string;
-  sendStatus: number;
+  sendStatus?: number | string | null;
   sendTime?: string;
   retryCount?: number;
   errorMessage?: string;
-  isRead: number;
+  isRead?: number | string | null;
   readTime?: string;
-  priority: number;
+  priority?: number | string | null;
+  businessTypeLabel?: string;
   businessType?: string;
   businessId?: number | string;
   createTime?: string;
@@ -57,6 +58,10 @@ export function pageRaNotification(query: RaNotificationQuery): Promise<Result<a
     method: 'post',
     data: withPage(query)
   }) as any;
+}
+
+export function getRaNotificationBusinessTypes(): Promise<Result<Array<{ value: string; label: string }>>> {
+  return request({ url: '/ra/v1/notifications/business-types', method: 'get' }) as any;
 }
 
 export function getRaNotification(id: number | string): Promise<Result<RaNotification>> {

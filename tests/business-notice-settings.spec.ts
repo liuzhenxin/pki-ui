@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import ts from 'typescript';
 import * as vue from 'vue';
-import { mergeBusinessNoticeTimeline } from '../src/utils/businessNoticeTimeline';
+import { mergeBusinessNoticeTimeline, publicCertAuditTimeline } from '../src/utils/businessNoticeTimeline';
 import { publicNoticeStatus } from '../src/utils/publicCertForm';
 
 test.use({ channel: process.env.PLAYWRIGHT_CHANNEL });
@@ -63,6 +63,38 @@ test('business notification settings keep module values and templates isolated',
   expect(stored.intranet.templates).toEqual([]);
 });
 
+test('public certificate approvals and deliveries remain causally ordered across same-second revisions', () => {
+  const time = '2026-12-04T15:38:06';
+  const audit = (id: number, certificateId: number, action: string, comment?: string) => ({
+    id, certificateId, action, comment, operatorName: 'Operator', createTime: time, revision: certificateId !== 10
+  });
+  const logs = [
+    audit(1, 10, 'CREATE', '新增证书录入'), audit(2, 10, 'SUBMIT'), audit(3, 10, 'APPROVE'),
+    audit(4, 11, 'CREATE', '新增证书录入'), audit(5, 11, 'SUBMIT'), audit(6, 11, 'REJECT'),
+    audit(7, 11, 'UPDATE', '修改录入证书信息'), audit(8, 11, 'SUBMIT', '修改录入证书信息'), audit(9, 11, 'APPROVE')
+  ];
+  const delivery = (id: number, certificateId: number, approvalStatus: string, approvalAuditId?: string) => ({
+    id, certificateId, eventTime: time, approvalStatus, approvalAuditId, channel: 'email', trigger: '自动', title: '通知', status: 1,
+    category: approvalStatus === 'PENDING' ? 'APPROVAL_PENDING' : 'APPROVAL_RESULT'
+  });
+  const audits = publicCertAuditTimeline(logs.reverse());
+  expect(audits.find(entry => entry.id === 2)?.text).toContain('创建并提交审核：新增证书录入');
+  expect(audits.find(entry => entry.id === 5)?.text).toContain('修改并提交审核：修改录入证书信息');
+  expect(audits.find(entry => entry.id === 8)?.text).toContain('修改并提交审核：修改录入证书信息');
+  expect(mergeBusinessNoticeTimeline(audits, [
+    delivery(41, 11, 'APPROVED', '9'), delivery(40, 11, 'PENDING', '8'),
+    delivery(32, 11, 'REJECTED'), delivery(26, 11, 'PENDING'),
+    delivery(24, 10, 'APPROVED'), delivery(21, 10, 'PENDING')
+  ]).map(entry => entry.key)).toEqual([
+    'notice:41', 'audit:9', 'notice:40', 'audit:8', 'notice:32', 'audit:6',
+    'notice:26', 'audit:5', 'notice:24', 'audit:3', 'notice:21', 'audit:2'
+  ]);
+  expect(publicCertAuditTimeline([
+    { ...audit(10, 12, 'CREATE', '新增证书录入'), createTime: '2026-12-04T15:38:05' },
+    audit(11, 12, 'SUBMIT', '新增证书录入')
+  ])).toHaveLength(1);
+});
+
 test('certificate details merge audit actions and colored delivery results in chronological order', async ({ page }) => {
   const filename = 'src/views/ra/components/BusinessDeliveryLogs.vue';
   const { descriptor } = parse(readFileSync(filename, 'utf8'), { filename });
@@ -88,6 +120,12 @@ test('certificate details merge audit actions and colored delivery results in ch
   ]);
   expect(grouped).toHaveLength(1);
   expect(grouped[0]).toMatchObject({ roles: [{ role: 'owner', duplicateOwner: true, channels: [
+    { channel: '邮件' }, { channel: '钉钉' }
+  ] }] });
+  const visibleOnly = mergeBusinessNoticeTimeline([], [
+    { ...samePerson, duplicateOwner: true }, { ...samePerson, id: 2, channel: '钉钉', duplicateOwner: true }
+  ]);
+  expect(visibleOnly[0]).toMatchObject({ roles: [{ role: 'owner', duplicateOwner: true, channels: [
     { channel: '邮件' }, { channel: '钉钉' }
   ] }] });
   await page.setContent('<div id="app"></div><div id="intranet"></div><div id="intranet-empty"></div>');
@@ -198,7 +236,7 @@ test('open notification logs refresh pending results and stop refreshing after c
     return intervalId;
   }, (id: number) => timer.delete(id));
   const seen: number[] = [];
-  mod.exports.default.setup({ module: 'root' }, {
+  mod.exports.default.setup({ module: 'public' }, {
     expose: () => {},
     emit: (_: string, rows: { status: number }[]) => seen.push(rows[0].status)
   });
@@ -209,4 +247,75 @@ test('open notification logs refresh pending results and stop refreshing after c
   await expect.poll(() => seen).toEqual([0, 1]);
   expect(timer.size).toBe(0);
   dispose?.();
+});
+
+test('ledger polling backs off on consecutive failures and resumes targeted polling after recovery', async () => {
+  const filename = 'src/views/ra/components/useBusinessReminderResults.ts';
+  const output = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const timer = new Map<number, { run: () => void; delay: number }>();
+  let sequence = 0;
+  let deactivate = () => {};
+  const requests: string[][] = [];
+  const replies: ((response: { data: Record<string, string> }) => void)[] = [];
+  const reject: ((error: Error) => void)[] = [];
+  const mod = { exports: {} as any };
+  new Function('require', 'module', 'exports', 'setTimeout', 'clearTimeout', output)((name: string) => {
+    if (name === 'vue') return { ...vue, onActivated: () => {}, onBeforeUnmount: () => {}, onDeactivated: (fn: () => void) => { deactivate = fn; } };
+    return { getBusinessReminderResults: (_module: string, ids: string[]) => {
+      requests.push(ids);
+      return new Promise((resolve, fail) => { replies.push(resolve); reject.push(fail); });
+    } };
+  }, mod, mod.exports, (run: () => void, delay: number) => {
+    timer.set(++sequence, { run, delay });
+    return sequence;
+  }, (id: number) => timer.delete(id));
+
+  const ids = vue.ref(['1', '3']);
+  const scope = vue.effectScope();
+  const results = scope.run(() => mod.exports.useBusinessReminderResults('intranet', () => ids.value));
+  try {
+    expect(requests).toEqual([['1', '3']]);
+    replies[0]({ data: { '1': 'PENDING' } });
+    await expect.poll(() => results.reminderResults.value).toEqual({ '1': 'PENDING' });
+    expect(timer.values().next().value?.delay).toBe(5000);
+    timer.values().next().value!.run();
+    expect(requests.at(-1)).toEqual(['1']);
+    void results.refreshReminderResults();
+    expect(requests).toHaveLength(2);
+    reject[1](new Error('offline'));
+    await expect.poll(() => timer.values().next().value?.delay).toBe(30000);
+    expect(requests).toHaveLength(2);
+    expect(results.reminderResults.value).toEqual({ '1': 'PENDING' });
+    expect(results.reminderResultsFailed.value).toBe(false);
+
+    timer.values().next().value!.run();
+    reject[2](new Error('still offline'));
+    await expect.poll(() => timer.values().next().value?.delay).toBe(30000);
+    expect(results.reminderResults.value).toEqual({ '1': 'PENDING' });
+
+    timer.values().next().value!.run();
+    expect(requests.at(-1)).toEqual(['1', '3']);
+    replies[3]({ data: { '3': 'PENDING' } });
+    await expect.poll(() => results.reminderResults.value).toEqual({ '3': 'PENDING' });
+    expect(timer.values().next().value?.delay).toBe(5000);
+    timer.values().next().value!.run();
+    expect(requests.at(-1)).toEqual(['3']);
+    replies[4]({ data: { '3': 'SENT' } });
+    await expect.poll(() => results.reminderResults.value).toEqual({ '3': 'SENT' });
+    expect(timer.values().next().value?.delay).toBe(30000);
+
+    ids.value = ['2'];
+    await vue.nextTick();
+    expect(requests.at(-1)).toEqual(['2']);
+    void results.refreshReminderResults();
+    expect(requests).toHaveLength(6);
+    deactivate();
+    replies[5]({ data: { '2': 'FAILED' } });
+    await Promise.resolve();
+    expect(results.reminderResults.value).toEqual({});
+    expect(timer.size).toBe(0);
+    expect(requests).toHaveLength(6);
+  } finally {
+    scope.stop();
+  }
 });

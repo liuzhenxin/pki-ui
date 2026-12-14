@@ -50,10 +50,9 @@
                 </el-form-item>
               </el-col>
               <el-col :xs="24" :sm="12" :lg="8">
-                <el-form-item label="密钥长度" required>
-                  <el-select v-model="form.rsaKeySize" placeholder="请选择密钥长度" style="width: 100%" :disabled="!selectedProfile || creating">
-                    <el-option v-for="size in rsaKeySizes" :key="size" :label="`${size} 位`" :value="size"
-                      :disabled="!supportedRsaKeySizes.includes(size)" />
+                <el-form-item label="密钥算法" required>
+                  <el-select v-model="form.rsaKeySize" placeholder="请选择密钥算法" style="width: 100%" :disabled="!selectedProfile || creating">
+                    <el-option v-for="size in supportedRsaKeySizes" :key="size" :label="`RSA ${size}`" :value="size" />
                   </el-select>
                 </el-form-item>
               </el-col>
@@ -274,7 +273,7 @@
         </template>
         <el-descriptions-item v-else label="有效期">{{ taskDetail.task?.validityYears ? `${taskDetail.task.validityYears} 年` : '按 CA 模板' }}</el-descriptions-item>
         <el-descriptions-item label="PFX 密码规则">{{ describePasswordRule(taskDetail.task?.pfxPasswordRule) }}</el-descriptions-item>
-        <el-descriptions-item label="密钥长度">{{ taskDetail.task?.rsaKeySize ? `${taskDetail.task.rsaKeySize} 位` : '原任务规格' }}</el-descriptions-item>
+        <el-descriptions-item label="密钥算法">{{ taskDetail.task?.rsaKeySize ? `RSA ${taskDetail.task.rsaKeySize}` : '原任务规格' }}</el-descriptions-item>
         <el-descriptions-item label="任务状态">
           <el-tag v-if="detailIssueStatus" :type="issueStatusType(detailIssueStatus)" effect="plain">
             {{ issueStatusLabel(detailIssueStatus) }}
@@ -370,7 +369,7 @@
       </el-table>
     </el-dialog>
 
-    <el-dialog v-model="profilePolicyOpen" title="员工加密证书模板准入" width="920px" append-to-body>
+    <el-dialog v-model="profilePolicyOpen" title="员工加密证书模板准入" width="min(1020px, 96vw)" append-to-body>
       <template #header="{ titleId, titleClass }">
         <div class="profile-policy-heading">
           <span :id="titleId" :class="titleClass">员工加密证书模板准入</span>
@@ -391,7 +390,7 @@
         :closable="false"
         class="mb12"
       />
-      <el-table :data="emailProfiles" border stripe max-height="440">
+      <el-table :data="emailProfiles" border stripe scrollbar-always-on max-height="min(440px, calc(74dvh - 120px))">
         <el-table-column label="颁发 CA" prop="rootName" min-width="170" />
         <el-table-column label="CA模板" prop="profileName" min-width="220" />
         <el-table-column label="模板类型" prop="profileType" width="120" />
@@ -404,18 +403,87 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="允许制作" width="100" align="center">
+        <el-table-column label="允许制作" width="120" align="center" fixed="right">
           <template #default="{ row }">
-            <el-switch
-              v-if="canEditProfilePolicy"
-              :model-value="row.enabled"
-              :disabled="Boolean(row.algorithmRestriction)"
-              @change="(value) => saveProfilePolicy(row, Boolean(value))"
-            />
+            <div v-if="canEditProfilePolicy" class="profile-policy-actions">
+              <el-switch
+                :model-value="row.enabled"
+                :disabled="Boolean(row.algorithmRestriction) || savingProfilePolicy"
+                @change="(value) => saveProfilePolicy(row, Boolean(value))"
+              />
+              <el-tooltip content="修改制作规则" placement="top">
+                <el-button link type="primary" icon="Edit" aria-label="修改制作规则" @click="openCsrRule(row)" />
+              </el-tooltip>
+            </div>
             <span v-else>{{ row.enabled ? '已准入' : '未准入' }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="证书管理" width="100" align="center" fixed="right">
+          <template #default="{ row }">
+            <el-switch
+              :model-value="row.managed !== false"
+              :disabled="!canEditProfilePolicy || savingProfilePolicy"
+              @change="(value) => updateProfilePolicy(row, { managed: Boolean(value) })"
+            />
+          </template>
+        </el-table-column>
       </el-table>
+    </el-dialog>
+
+    <el-dialog v-model="csrRuleOpen" title="修改制作规则" class="employee-csr-rule-dialog" width="min(680px, 94vw)" append-to-body>
+      <el-form v-if="csrRuleProfile" label-width="125px" :disabled="savingProfilePolicy">
+        <div class="csr-template-name">{{ csrRuleProfile.rootName }} / {{ csrRuleProfile.profileName }}</div>
+        <div class="section-subtitle">证书主题</div>
+        <CertSubject v-if="csrSubjectItems.length" v-model="csrSubjectItems" manage-occurrences expression-values />
+        <div v-else class="csr-template-name">当前模板未提供可配置的主题属性</div>
+        <div class="issue-extension-item csr-variable-help">
+          <div class="issue-extension-title">员工变量</div>
+          <div v-pre class="csr-variable-list">
+            <span><code>${employeeName}</code> 姓名</span><span><code>${domainAccount}</code> 域账号</span>
+            <span><code>${employeeNo}</code> 工号</span><span><code>${email}</code> 邮箱</span>
+          </div>
+        </div>
+
+        <div class="section-subtitle">扩展信息</div>
+        <div v-if="csrSanModes.length" class="issue-extension-item">
+          <div class="issue-extension-title">
+            主题备用名称
+            <el-tag :type="csrSanRequired ? 'danger' : 'info'" effect="plain" size="small">{{ csrSanRequired ? '必填' : '可选' }}</el-tag>
+          </div>
+          <div v-for="(field, index) in csrRuleDraft.san" :key="index" class="san-row">
+            <el-select v-model="field.type" placeholder="名称类型" class="san-type-select">
+              <el-option v-for="mode in csrSanModes" :key="mode" :label="getSanModeLabel(mode)" :value="mode" />
+            </el-select>
+            <el-input v-model="field.value" placeholder="请输入固定值或员工变量" aria-label="备用名称值" />
+            <el-button icon="Delete" circle aria-label="移除备用名称" @click="csrRuleDraft.san.splice(index, 1)" />
+          </div>
+          <el-button type="primary" link icon="Plus" @click="csrRuleDraft.san.push({ type: csrSanModes[0], value: '' })">添加备用名称</el-button>
+        </div>
+        <div v-for="extension in csrOtherExtensions" :key="extension.key" class="issue-extension-item">
+          <div class="issue-extension-title">
+            {{ extension.label }}
+            <el-tag :type="extension.editable && extension.required ? 'danger' : 'info'" effect="plain" size="small">
+              {{ extension.editable ? (extension.required ? '必填' : '可选') : 'CA 模板控制' }}
+            </el-tag>
+          </div>
+          <el-checkbox-group
+            v-if="extension.usage && extension.options.length"
+            :model-value="extension.selected" class="key-usage-checkbox-group"
+            :disabled="!extension.editable" @change="(values) => changeCsrUsages(extension.key, values)"
+          >
+            <el-checkbox v-for="option in extension.options" :key="option.value" :value="option.value" :disabled="extension.requiredUsages.includes(option.value)">
+              {{ option.label }}{{ extension.requiredUsages.includes(option.value) ? '（模板必选）' : '' }}
+            </el-checkbox>
+          </el-checkbox-group>
+          <div v-if="extension.unmapped.length" class="csr-template-name">原规则值 {{ extension.unmapped.join('、') }}</div>
+          <el-input v-if="!extension.usage && extension.editable" v-model="csrExtensionValues[extension.key]" type="textarea" :rows="3" placeholder="请输入固定值、员工变量或模板要求的 JSON" />
+        </div>
+        <el-empty v-if="!csrSanModes.length && !csrOtherExtensions.length" description="无扩展信息" :image-size="64" />
+      </el-form>
+      <template #footer>
+        <el-button :disabled="savingProfilePolicy" @click="csrRuleOpen = false">取消</el-button>
+        <el-button type="primary" :loading="savingProfilePolicy" @click="saveCsrRule">保存</el-button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="keyOpen" title="员工公钥与历史证书" width="min(1180px, 96vw)" append-to-body>
@@ -476,43 +544,43 @@
 
     <el-dialog v-model="issuanceDefaultsOpen" title="制作申请默认设置" width="500px" append-to-body>
       <el-form label-width="124px" :disabled="savingIssuanceDefault">
-        <el-form-item label="默认颁发 CA">
-          <el-select v-model="issuanceDefaultDraft.rootId" filterable placeholder="请选择颁发 CA">
+        <el-form-item label="根证书">
+          <el-select v-model="issuanceDefaultDraft.rootId" clearable filterable>
             <el-option v-for="ca in eligibleCas" :key="ca.id" :label="ca.name" :value="ca.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="默认签发模板">
-          <el-select v-model="issuanceDefaultDraft.profileId" filterable :disabled="!issuanceDefaultDraft.rootId" placeholder="请选择签发模板">
-            <el-option
-              v-for="profile in defaultProfilesForCa"
-              :key="String(profile.profileId)"
-              :label="profile.profileName"
-              :value="String(profile.profileId)"
-            />
+        <el-form-item label="证书模板">
+          <el-select v-model="issuanceDefaultDraft.profileId" clearable filterable :disabled="!issuanceDefaultDraft.rootId">
+            <el-option v-for="profile in defaultProfilesForCa" :key="String(profile.profileId)" :label="profile.profileName" :value="String(profile.profileId)" />
           </el-select>
         </el-form-item>
-        <el-form-item label="默认密钥长度">
-          <el-select v-model="issuanceDefaultDraft.rsaKeySize" :disabled="!draftProfile" placeholder="请选择密钥长度">
-            <el-option v-for="size in draftProfile?.supportedRsaKeySizes ?? []" :key="size" :label="size + ' 位'" :value="size" />
+        <el-form-item label="密钥算法">
+          <el-select v-model="issuanceDefaultDraft.rsaKeySize" clearable :disabled="!draftProfile">
+            <el-option v-for="size in draftProfile?.supportedRsaKeySizes ?? []" :key="size" :label="'RSA ' + size" :value="size" />
           </el-select>
         </el-form-item>
-        <el-form-item label="默认签发方式">
-          <el-select v-model="issuanceDefaultDraft.issuanceMode" :disabled="!draftSupportsRenewal">
+        <el-form-item label="签发方式">
+          <el-select v-model="issuanceDefaultDraft.issuanceMode" clearable :disabled="!profileSupportsRenewal(draftProfile)">
             <el-option label="新签" value="NEW" />
-            <el-option v-if="draftSupportsRenewal" label="续签" value="RENEW" />
+            <el-option v-if="profileSupportsRenewal(draftProfile)" label="续签" value="RENEW" />
           </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button :disabled="savingIssuanceDefault" @click="saveIssuanceDefault(true)">清空默认</el-button>
         <el-button :disabled="savingIssuanceDefault" @click="issuanceDefaultsOpen = false">取消</el-button>
-        <el-button type="primary" :loading="savingIssuanceDefault" :disabled="!canSaveIssuanceDefault" @click="saveIssuanceDefault()">保存</el-button>
+        <el-button type="primary" :loading="savingIssuanceDefault" @click="saveIssuanceDefault()">保存</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup name="RaEmployeeCertIssue" lang="ts">
+import '../components/cert-issue-fields.css';
+import CertSubject, { typeMapping, type SubjectItem } from '@/components/CertSubject/index.vue';
+import { resolveTemplateUsages } from '@/utils/raCertUsage';
+import { keyUsageOptions, extendedKeyUsageOptions, getExtensionTypeMeta, normalizeExtensionKey, getExtensionLabel, normalizeKeyUsageValues, normalizeExtendedKeyUsageValues, getSanModeLabel } from '@/utils/raIssueExtensions';
+import { buildIssueSubjectItems, findInvalidSubjectOccurrence } from '@/utils/raIssueSubject';
 import { formatCertificateSubjectColumn } from '@/utils/raCertificateSubject';
 import CertRowAction from '../components/CertRowAction.vue';
 import RaCertDetailDialog from '../components/RaCertDetailDialog.vue';
@@ -681,38 +749,23 @@ const issuanceDefaultDraft = reactive({
   rootId: '',
   profileId: '',
   rsaKeySize: undefined as number | undefined,
-  issuanceMode: 'NEW' as EmployeeCertIssuanceMode
+  issuanceMode: undefined as EmployeeCertIssuanceMode | undefined
 });
 const defaultProfilesForCa = computed(() => eligibleProfiles.value.filter((profile) => String(profile.rootId) === issuanceDefaultDraft.rootId));
 const draftProfile = computed(() => defaultProfilesForCa.value.find((profile) => String(profile.profileId) === issuanceDefaultDraft.profileId));
-const draftSupportsRenewal = computed(() => profileSupportsRenewal(draftProfile.value));
-const canSaveIssuanceDefault = computed(
-  () => issuanceDefaultDraft.rsaKeySize != null && draftProfile.value?.supportedRsaKeySizes?.includes(issuanceDefaultDraft.rsaKeySize)
-);
 
 function defaultModeForProfile(profile?: EmployeeEmailCertProfile): EmployeeCertIssuanceMode {
   if (!profileSupportsRenewal(profile) || !profile) return 'NEW';
   const preference = issuanceDefault.value;
   const matches = !preference.profileId || (preference.rootId === String(profile.rootId) && preference.profileId === String(profile.profileId));
-  return matches ? preference.issuanceMode : 'NEW';
+  return matches ? preference.issuanceMode ?? 'NEW' : 'NEW';
 }
 
-watch(
-  () => issuanceDefaultDraft.rootId,
-  () => {
-    issuanceDefaultDraft.profileId = '';
-  },
-  { flush: 'sync' }
-);
-watch(
-  draftProfile,
-  (profile) => {
-    const sizes = profile?.supportedRsaKeySizes ?? [];
-    issuanceDefaultDraft.rsaKeySize = sizes.includes(2048) ? 2048 : sizes[0];
-    issuanceDefaultDraft.issuanceMode = defaultModeForProfile(profile);
-  },
-  { flush: 'sync' }
-);
+watch(() => issuanceDefaultDraft.rootId, () => { issuanceDefaultDraft.profileId = ''; }, { flush: 'sync' });
+watch(() => issuanceDefaultDraft.profileId, () => {
+  issuanceDefaultDraft.rsaKeySize = undefined;
+  issuanceDefaultDraft.issuanceMode = undefined;
+}, { flush: 'sync' });
 
 function applyDefaultIssuanceMode() {
   form.issuanceMode = selectedProfile.value ? defaultModeForProfile(selectedProfile.value) : undefined;
@@ -722,10 +775,10 @@ function applySavedIssuanceDefaults() {
   const preference = issuanceDefault.value;
   const profile = eligibleProfiles.value.find((item) => String(item.rootId) === preference.rootId && String(item.profileId) === preference.profileId);
   const size = preference.rsaKeySize;
-  if (!profile || size == null || !profile.supportedRsaKeySizes?.includes(size)) return false;
-  form.rootId = String(profile.rootId);
-  form.profileId = String(profile.profileId);
-  form.rsaKeySize = size;
+  if (!preference.rootId || !eligibleCas.value.some((ca) => ca.id === preference.rootId)) return false;
+  form.rootId = preference.rootId;
+  form.profileId = profile ? String(profile.profileId) : '';
+  if (size != null && profile?.supportedRsaKeySizes?.includes(size)) form.rsaKeySize = size;
   applyDefaultIssuanceMode();
   return true;
 }
@@ -758,21 +811,21 @@ function openIssuanceDefaults() {
     : '';
   const sizes = draftProfile.value?.supportedRsaKeySizes ?? [];
   const size = preference.rsaKeySize;
-  issuanceDefaultDraft.rsaKeySize = size != null && sizes.includes(size) ? size : sizes.includes(2048) ? 2048 : sizes[0];
-  issuanceDefaultDraft.issuanceMode = defaultModeForProfile(draftProfile.value);
+  issuanceDefaultDraft.rsaKeySize = size != null && sizes.includes(size) ? size : undefined;
+  issuanceDefaultDraft.issuanceMode =
+    preference.issuanceMode === 'RENEW' && draftProfile.value && !profileSupportsRenewal(draftProfile.value)
+      ? undefined
+      : preference.issuanceMode ?? undefined;
   issuanceDefaultsOpen.value = true;
 }
 
 async function saveIssuanceDefault(clear = false) {
-  if (savingIssuanceDefault.value || (!clear && !canSaveIssuanceDefault.value)) return;
+  if (savingIssuanceDefault.value) return;
   savingIssuanceDefault.value = true;
   try {
     const preference: EmployeeCertIssuanceDefault = clear
-      ? { issuanceMode: 'NEW' }
-      : {
-          ...issuanceDefaultDraft,
-          issuanceMode: draftSupportsRenewal.value ? issuanceDefaultDraft.issuanceMode : 'NEW'
-        };
+      ? {}
+      : { ...issuanceDefaultDraft };
     issuanceDefault.value = unwrapData<EmployeeCertIssuanceDefault>(await saveEmployeeCertIssuanceDefault(preference));
     resetIssuanceSelection();
     issuanceDefaultsOpen.value = false;
@@ -781,7 +834,6 @@ async function saveIssuanceDefault(clear = false) {
     savingIssuanceDefault.value = false;
   }
 }
-const rsaKeySizes = [2048, 4096];
 const supportedRsaKeySizes = computed(() => selectedProfile.value?.supportedRsaKeySizes ?? []);
 watch(supportedRsaKeySizes, sizes => {
   if (!form.rsaKeySize || !sizes.includes(form.rsaKeySize)) {
@@ -1089,11 +1141,124 @@ async function openProfilePolicy() {
   profilePolicyOpen.value = true;
 }
 
+type CsrRule = NonNullable<EmployeeEmailCertProfile['csrRule']>;
+type CsrType = CsrRule['subject'][number]['type'];
+const savingProfilePolicy = ref(false);
+const csrRuleOpen = ref(false);
+const csrRuleProfile = ref<EmployeeEmailCertProfile>();
+const csrRuleDraft = reactive<Pick<CsrRule, 'san'>>({ san: [] });
+const csrSubjectItems = ref<SubjectItem[]>([]);
+const hasUnavailableStoredSubject = ref(false);
+const csrExtensionValues = ref<Record<string, string>>({});
+
+function attributeKey(type: CsrType) {
+  return typeof type === 'string' ? type : type.oid || type.description || type.name || '';
+}
+
+function attributeLabel(type: CsrType) {
+  return typeof type === 'string' ? type : type.description || type.name || attributeKey(type);
+}
+
+function isSan(type: CsrType) {
+  return attributeKey(type) === '2.5.29.17' || normalizeExtensionKey(attributeLabel(type)) === 'subjectalternativename';
+}
+
+const csrExtensions = computed(() => csrRuleProfile.value?.csrTemplate?.extensions ?? []);
+const csrRequestExtensions = computed(() => csrExtensions.value.filter(({ inRequest }) => ['required', 'optional'].includes(inRequest ?? '')));
+const csrSan = computed(() => csrRequestExtensions.value.find(({ type }) => isSan(type)));
+const csrSanModes = computed(() => csrSan.value?.subjectAltName?.modes ?? []);
+const csrSanRequired = computed(() => csrSan.value?.inRequest === 'required');
+
+const csrOtherExtensions = computed(() => csrExtensions.value
+  .filter((ext) => (!isSan(ext.type) || !csrSanModes.value.length) && (ext.required || csrRequestExtensions.value.includes(ext)
+    || ['keyusage', 'extendedkeyusage', '2.5.29.15', '2.5.29.37'].includes(normalizeExtensionKey(attributeKey(ext.type)))))
+  .map((ext) => {
+    const key = attributeKey(ext.type);
+    const kind = normalizeExtensionKey(key);
+    const isKeyUsage = ['keyusage', '2.5.29.15'].includes(kind);
+    const isExtended = ['extendedkeyusage', '2.5.29.37'].includes(kind);
+    const usage = isKeyUsage || isExtended;
+    const editable = csrRequestExtensions.value.includes(ext) && !isSan(ext.type);
+    const normalize = isKeyUsage ? normalizeKeyUsageValues : normalizeExtendedKeyUsageValues;
+    const rule = resolveTemplateUsages((isKeyUsage ? ext.keyUsage : ext.extendedKeyUsage) ?? ext, normalize);
+    const entries = csrExtensionValues.value[key]?.split(',').map((value) => value.trim()).filter(Boolean) ?? [];
+    const choices = (isKeyUsage ? keyUsageOptions : extendedKeyUsageOptions).filter(({ value }) => rule.allowedUsages.includes(value));
+    const mapped = normalize(entries);
+    return {
+      key, editable, usage, required: ext.inRequest === 'required',
+      label: isKeyUsage ? '密钥用法' : isExtended ? '增强密钥用法' : isSan(ext.type) ? '主题备用名称' : getExtensionLabel(ext),
+      options: choices,
+      selected: [...new Set([...rule.requiredUsages, ...mapped])],
+      requiredUsages: rule.requiredUsages,
+      unmapped: entries.filter((value) => !normalize([value]).some((item) => rule.allowedUsages.includes(item)))
+    };
+  }));
+
+function changeCsrUsages(key: string, values: unknown) {
+  const extension = csrOtherExtensions.value.find((item) => item.key === key);
+  if (extension?.editable && Array.isArray(values)) {
+    csrExtensionValues.value[key] = [...values, ...extension.unmapped].join(',');
+  }
+}
+
+function openCsrRule(row: EmployeeEmailCertProfile) {
+  csrRuleProfile.value = row;
+  csrSubjectItems.value = buildIssueSubjectItems(row.csrTemplate?.subject, null, row.csrRule?.subject);
+  const loaded = new Set(csrSubjectItems.value.map(({ sourceIndex }) => sourceIndex));
+  hasUnavailableStoredSubject.value = row.csrRule?.subject.some((_, index) => !loaded.has(index)) ?? false;
+  csrRuleDraft.san = row.csrRule?.san.map((field) => ({ ...field })) ?? [];
+  csrExtensionValues.value = Object.fromEntries((row.csrRule?.extensions ?? []).map(({ key, value }) => [key, value]));
+  csrRuleOpen.value = true;
+}
+
+async function updateProfilePolicy(row: EmployeeEmailCertProfile, changes: { enabled?: boolean; managed?: boolean; csrRule?: CsrRule }) {
+  if (savingProfilePolicy.value) return false;
+  savingProfilePolicy.value = true;
+  try {
+    const response = await saveEmployeeEmailCertProfilePolicy({ rootId: row.rootId, profileId: row.profileId, ...changes });
+    Object.assign(row, unwrapData<EmployeeEmailCertProfile>(response));
+    resetUnavailableIssuanceSelection();
+    return true;
+  } finally {
+    savingProfilePolicy.value = false;
+  }
+}
+
 async function saveProfilePolicy(row: EmployeeEmailCertProfile, enabled: boolean) {
-  await saveEmployeeEmailCertProfilePolicy({ rootId: row.rootId, profileId: row.profileId, enabled });
-  row.enabled = enabled;
-  resetUnavailableIssuanceSelection();
-  ElMessage.success(enabled ? '已纳入员工加密证书模板池' : '已移出员工加密证书模板池');
+  if (await updateProfilePolicy(row, { enabled })) {
+    ElMessage.success(enabled ? '已纳入员工加密证书模板池' : '已移出员工加密证书模板池');
+  }
+}
+
+async function saveCsrRule() {
+  const invalid = findInvalidSubjectOccurrence(csrSubjectItems.value);
+  if (invalid) {
+    ElMessage.warning(`${typeMapping[invalid]?.label ?? invalid}填写数量不符合模板要求`);
+    return;
+  }
+  const fields = csrSubjectItems.value.filter(({ value }) => value?.trim());
+  if (hasUnavailableStoredSubject.value) {
+    ElMessage.warning('原制作规则包含当前模板不允许的主题属性，请核对 CA 模板');
+    return;
+  }
+  const subject = fields.sort((left, right) => (left.sourceIndex ?? Infinity) - (right.sourceIndex ?? Infinity))
+    .map(({ type, originalType, value }) => ({ type: originalType ?? type, value: value! }));
+  const extensions = Object.entries(csrExtensionValues.value)
+    .filter(([, value]) => value.trim())
+    .map(([key, value]) => ({ key, value }));
+  for (const extension of csrOtherExtensions.value) {
+    if (extension.editable && extension.required && !csrExtensionValues.value[extension.key]?.trim()) {
+      if (!extension.requiredUsages.length) {
+        ElMessage.warning(`请填写${extension.label}`);
+        return;
+      }
+      extensions.push({ key: extension.key, value: extension.requiredUsages.join(',') });
+    }
+  }
+  if (csrRuleProfile.value && await updateProfilePolicy(csrRuleProfile.value, { csrRule: { ...csrRuleDraft, subject, extensions } })) {
+    csrRuleOpen.value = false;
+    ElMessage.success('CSR制作规则已保存');
+  }
 }
 
 let taskListVersion = 0;
@@ -1457,6 +1622,19 @@ useRaListRefreshOnReturn(() => {
 </script>
 
 <style scoped>
+.profile-policy-actions { display: flex; align-items: center; justify-content: center; gap: 8px; }
+
+.csr-template-name { color: var(--el-text-color-secondary); margin-bottom: 12px; overflow-wrap: anywhere; }
+.csr-variable-help { margin-bottom: 16px; }
+.csr-variable-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px 12px; }
+:global(.employee-csr-rule-dialog.el-dialog) { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); margin: 16px auto; }
+:global(.employee-csr-rule-dialog > .el-dialog__body) { min-height: 0; overflow-y: auto; }
+:global(.employee-csr-rule-dialog > .el-dialog__header),
+:global(.employee-csr-rule-dialog > .el-dialog__footer) { flex-shrink: 0; }
+@media (max-width: 600px) {
+  :global(.employee-csr-rule-dialog .key-usage-checkbox-group) { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
+}
+
 .profile-policy-heading {
   display: flex;
   align-items: center;

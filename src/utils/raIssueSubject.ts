@@ -1,11 +1,13 @@
 import * as jsrsasign from 'jsrsasign';
-import { sortSubjectItems, typeMapping, type SubjectItem } from '@/components/CertSubject/index.vue';
+import { typeMapping, type SubjectItem } from '@/components/CertSubject/index.vue';
 
 interface ProfileRdn {
   type?: string | { oid?: string; description?: string; name?: string };
   minOccurs?: number;
   maxOccurs?: number;
   regex?: string;
+  value?: string;
+  defaultValue?: string;
 }
 
 const oidTypes: Record<string, string> = {
@@ -24,7 +26,7 @@ const oidTypes: Record<string, string> = {
   '1.2.840.113549.1.9.1': 'emailAddress'
 };
 
-function normalizeType(value: string) {
+export function normalizeIssueSubjectType(value: string) {
   const name = value.trim().replace(/^OID\./i, '');
   const normalized = name.replace(/[\s_-]/g, '').toLowerCase();
   if (/^\d+\./.test(name) && oidTypes[name]) return oidTypes[name];
@@ -35,34 +37,70 @@ function normalizeType(value: string) {
   return Object.entries(typeMapping).find(([type, meta]) => type.toLowerCase() === normalized || meta.key.toLowerCase() === normalized)?.[0] ?? name;
 }
 
-export function buildIssueSubjectItems(configuration: ProfileRdn[] | { rdns?: ProfileRdn[] } | undefined, subject?: string | null) {
+export function readIssueSubjectConstraints<T extends ProfileRdn>(configuration: T[] | { rdns?: T[] } | undefined): T[] {
   const rdns = Array.isArray(configuration) ? configuration : configuration?.rdns;
-  if (!Array.isArray(rdns)) return [];
-  const values = new Map<string, string[]>();
+  return Array.isArray(rdns) ? rdns : [];
+}
+
+type StoredSubject = { type: NonNullable<ProfileRdn['type']>; value: string };
+
+function profileSubjectType(type: ProfileRdn['type']) {
+  return normalizeIssueSubjectType(typeof type === 'string' ? type : type?.oid || type?.description || type?.name || '');
+}
+
+export function buildIssueSubjectItems(
+  configuration: ProfileRdn[] | { rdns?: ProfileRdn[] } | undefined, subject?: string | null, stored?: StoredSubject[]
+) {
+  const rdns = readIssueSubjectConstraints(configuration);
+  const values = new Map<string, { value: string; sourceIndex?: number; originalType?: StoredSubject['type'] }[]>();
   for (const rdn of subject?.match(/(?:\\.|[^\\,+])+/g) ?? []) {
     const index = rdn.indexOf('=');
     if (index < 1) continue;
-    const key = normalizeType(rdn.slice(0, index));
+    const key = normalizeIssueSubjectType(rdn.slice(0, index));
     const value = rdn
       .slice(index + 1)
       .trim()
       .replace(/\\([,+"<>;=\\#])/g, '$1');
     const entries = values.get(key) ?? [];
-    entries.push(value);
+    entries.push({ value });
     values.set(key, entries);
   }
+  stored?.forEach((field, sourceIndex) => {
+    const type = profileSubjectType(field.type);
+    const entries = values.get(type) ?? [];
+    entries.push({ value: field.value, sourceIndex, originalType: field.type });
+    values.set(type, entries);
+  });
   const items: SubjectItem[] = [];
   for (const rdn of rdns) {
-    const type = normalizeType(typeof rdn.type === 'string' ? rdn.type : rdn.type?.oid || rdn.type?.description || rdn.type?.name || '');
-    if (!type) continue;
+    const type = profileSubjectType(rdn.type);
+    if (!type || rdn.maxOccurs === 0) continue;
     const existing = values.get(type) ?? [];
     const minimum = rdn.minOccurs ?? 1;
-    const count = Math.min(Math.max(1, minimum, existing.length), rdn.maxOccurs ?? Infinity);
+    const maxOccurs = rdn.maxOccurs ?? 1;
+    const capacity = Math.min(Math.max(1, minimum), maxOccurs);
+    const count = stored ? Math.max(capacity, existing.length) : Math.min(Math.max(capacity, existing.length), maxOccurs);
     for (let i = 0; i < count; i++) {
-      items.push({ type, value: existing[i] ?? '', minOccurs: i < minimum ? 1 : 0, maxOccurs: rdn.maxOccurs, regex: rdn.regex });
+      const field = existing[i];
+      items.push({
+        type, value: rdn.value ?? field?.value ?? (stored ? '' : rdn.defaultValue ?? ''),
+        minOccurs: i < minimum ? 1 : 0, minimumCount: minimum, maxOccurs, regex: rdn.regex,
+        fixedValue: rdn.value, originalType: field?.originalType ?? rdn.type, sourceIndex: field?.sourceIndex
+      });
     }
   }
-  return sortSubjectItems(items);
+  return items;
+}
+
+export function findInvalidSubjectOccurrence(items: SubjectItem[]) {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (item.value?.trim()) counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
+  }
+  return items.find((item) => {
+    const count = counts.get(item.type) ?? 0;
+    return count < (item.minimumCount ?? 1) || count > (item.maxOccurs ?? 1);
+  })?.type;
 }
 
 export function formatIssueSubject(items: SubjectItem[]) {

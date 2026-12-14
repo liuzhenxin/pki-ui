@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import forge from 'node-forge';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { certificateDownloadBlob, employeeCertificateDownload, issuedCertificateBlob, recoveredPkcs12 } from '../../src/utils/raCertificateDownload';
 
 describe('certificate download validation', () => {
@@ -38,6 +40,41 @@ describe('certificate download validation', () => {
     expect(result.blob.type).toBe('application/x-pkcs12');
     expect(new Uint8Array(await result.blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
     expect(() => recoveredPkcs12({}, 'AB')).toThrow('CA 未返回 P12 文件');
+  });
+
+  it('opens the password dialog for eligible legacy packages and keeps manual merging available', async () => {
+    const source = readFileSync(new URL('../../src/views/ra/cert/index.vue', import.meta.url), 'utf8');
+    const routing = source.slice(source.indexOf('function isKmcCertificate('), source.indexOf('function openIntranetCertLedger('));
+    const download = source.slice(source.indexOf('async function handleDownload('), source.indexOf('function saveBlob('));
+    const code = ts.transpileModule(routing + download, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const calls: unknown[][] = [];
+    const run = new Function('downloadRaKmcP12', 'recoveredPkcs12', 'saveBlob', 'row', 'format', `
+      const selectedCert = {}, pkcs12Open = {}, uploadedPfxOpen = {}, pkcs12Loading = {};
+      const pkcs12FormRef = { value: { validate: async () => true } };
+      const pkcs12Form = { password: 'test-password' };
+      const unwrapData = (result) => result;
+      const ElMessage = { success() {}, error() {} };
+      return (async () => {
+        ${code}
+        await handleDownload(format, row);
+        const opened = pkcs12Open.value ? 'password' : uploadedPfxOpen.value ? 'manual' : undefined;
+        if (pkcs12Open.value && format === 'p12') await submitPkcs12Export();
+        return opened;
+      })();
+    `);
+    const open = (row: object, format: string) => run(
+      async (...args: unknown[]) => { calls.push(args); return { fileBase64: 'AQID' }; },
+      recoveredPkcs12, () => {}, { id: '53884', serialNumber: 'AB', ...row }, format
+    );
+    for (const keySource of ['LEGACY_PFX', 'LEGACY_SQL']) {
+      expect(await open({ keySource, employeeP12Available: true }, 'p12')).toBe('password');
+      expect(await open({ keySource, employeeP12Available: true }, 'pfx')).toBe('manual');
+      expect(await open({ keySource, employeeP12Available: false }, 'p12')).toBeUndefined();
+      expect(await open({ keySource, employeeP12Available: false }, 'pfx')).toBe('manual');
+    }
+    expect(await open({ keySource: 'KMC', keyRecoveryAvailable: true }, 'p12')).toBe('password');
+    expect(await open({ keySource: 'KMC', keyRecoveryAvailable: false }, 'p12')).toBeUndefined();
+    expect(calls).toEqual(Array(3).fill(['53884', 'test-password']));
   });
   it('rejects empty and nonbinary responses', async () => {
     await expect(certificateDownloadBlob(new Blob([]), '')).rejects.toThrow();

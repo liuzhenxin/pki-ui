@@ -1,29 +1,43 @@
 <template>
   <div class="app-container ra-audit-page">
-    <el-row :gutter="16">
-      <el-col :xs="24" :sm="24" :md="6" :lg="5" :xl="4">
+    <div ref="auditLayout" class="audit-layout" :style="{ '--dept-width': `${deptWidth}px` }">
+      <div class="dept-column">
         <el-card shadow="never" class="dept-tree-card">
           <template #header>
             <div class="dept-tree-title">部门</div>
           </template>
           <el-input v-model="deptName" placeholder="请输入部门名称" prefix-icon="Search" clearable />
-          <el-tree
+          <div v-if="deptLoadFailed" class="dept-load-error">
+            <span>部门加载失败</span>
+            <el-button link type="primary" @click="loadDeptOptions">重试</el-button>
+          </div>
+          <el-tree-v2
             ref="deptTreeRef"
+            v-loading="deptLoading"
             class="dept-tree"
-            node-key="id"
             :data="deptTreeOptions"
             :props="deptTreeProps"
+            :height="deptTreeHeight"
             :expand-on-click-node="false"
-            :filter-node-method="filterDeptNode"
+            :filter-method="filterDeptNode"
+            :default-expanded-keys="defaultExpandedDeptKeys"
+            :current-node-key="queryParams.deptId ?? ALL_DEPT_ID"
+            aria-label="部门列表"
             highlight-current
-            default-expand-all
             @node-click="handleDeptNodeClick"
-          />
+            @wheel.capture="handleDeptTreeWheel"
+          >
+            <template #default="{ data }"><span class="dept-tree-label" :title="data.name">{{ data.name }}</span></template>
+          </el-tree-v2>
         </el-card>
-      </el-col>
+        <div class="dept-resize-handle" role="separator" aria-label="调整部门列表宽度" aria-orientation="vertical"
+          :aria-valuenow="deptWidth" :aria-valuemin="240" :aria-valuemax="640" tabindex="0"
+          @pointerdown="startDeptResize" @pointermove="moveDeptResize" @lostpointercapture="deptResizeStart = undefined"
+          @keydown.left.prevent="setDeptWidth(deptWidth - 24)" @keydown.right.prevent="setDeptWidth(deptWidth + 24)" />
+      </div>
 
-      <el-col :xs="24" :sm="24" :md="18" :lg="19" :xl="20">
-        <el-form :model="queryParams" ref="queryForm" :inline="true" v-show="showSearch" label-width="68px">
+      <div class="audit-content">
+        <el-form :model="queryParams" ref="queryForm" :inline="true" v-show="showSearch" label-width="68px" class="audit-query">
           <el-form-item label="用户名称" prop="username">
             <el-input v-model="queryParams.username" placeholder="请输入用户名称" clearable style="width: 240px" @keyup.enter="handleQuery" />
           </el-form-item>
@@ -81,26 +95,28 @@
               <span>{{ parseTime(scope.row.createTime) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" fixed="right" width="260" class-name="small-padding fixed-width">
+          <el-table-column label="操作" fixed="right" width="150" align="center" class-name="small-padding fixed-width">
             <template #default="scope">
-              <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['ra:audit:manager']">修改</el-button>
-              <el-button
-                v-if="!scope.row.certSn"
-                link
-                type="success"
-                icon="Document"
-                @click="handleIssueCert(scope.row)"
-                v-hasPermi="['ra:audit:manager']"
-                >签发证书</el-button
-              >
-              <el-button link type="primary" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['ra:audit:manager']">删除</el-button>
-              <el-button link type="primary" icon="Key" @click="handleResetPwd(scope.row)" v-hasPermi="['ra:audit:manager']">重置密码</el-button>
+              <div class="auditor-row-actions">
+                <el-tooltip content="修改信息" placement="top">
+                  <el-button link type="primary" icon="Edit" aria-label="修改信息" @click="handleUpdate(scope.row)" v-hasPermi="['ra:audit:manager']" />
+                </el-tooltip>
+                <el-tooltip v-if="!scope.row.certSn" content="签发证书" placement="top">
+                  <el-button link type="success" icon="Ticket" aria-label="签发证书" @click="handleIssueCert(scope.row)" v-hasPermi="['ra:audit:manager']" />
+                </el-tooltip>
+                <el-tooltip content="删除" placement="top">
+                  <el-button link type="primary" icon="Delete" aria-label="删除" @click="handleDelete(scope.row)" v-hasPermi="['ra:audit:manager']" />
+                </el-tooltip>
+                <el-tooltip content="重置密码" placement="top">
+                  <el-button link type="primary" icon="Key" aria-label="重置密码" @click="handleResetPwd(scope.row)" v-hasPermi="['ra:audit:manager']" />
+                </el-tooltip>
+              </div>
             </template>
           </el-table-column>
         </el-table>
         <pagination v-show="total > 0" v-model:page="queryParams.pageNum" v-model:limit="queryParams.pageSize" :total="total" @pagination="getList" />
-      </el-col>
-    </el-row>
+      </div>
+    </div>
 
     <!-- 添加/修改审计员对话框 -->
     <el-dialog :title="title" v-model="open" width="600px" append-to-body>
@@ -242,8 +258,9 @@
 
 <script setup name="RaAuditManager" lang="ts">
 import { useRaListRefreshOnReturn } from '@/hooks/useRaListRefreshOnReturn';
-import { ref, reactive, toRefs, getCurrentInstance, ComponentInternalInstance, onMounted, nextTick, computed, watch } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ref, reactive, shallowRef, toRefs, getCurrentInstance, ComponentInternalInstance, onMounted, nextTick, computed, watch } from 'vue';
+import { useResizeObserver, useWindowSize } from '@vueuse/core';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { FormInstance, FormRules } from 'element-plus';
 import {
   listAuditorUsers,
@@ -321,9 +338,55 @@ const certRules: FormRules = {
 };
 
 const deptName = ref('');
+const auditLayout = ref<HTMLElement>();
+const deptWidth = ref(300);
+let deptResizeStart: { x: number; width: number } | undefined;
+
+function setDeptWidth(width: number) {
+  const available = auditLayout.value?.clientWidth || 1000;
+  deptWidth.value = Math.max(240, Math.min(640, available - 400, Math.round(width)));
+}
+
+function startDeptResize(event: PointerEvent) {
+  if (event.button !== 0) return;
+  const handle = event.currentTarget as HTMLElement;
+  handle.focus();
+  handle.setPointerCapture(event.pointerId);
+  deptResizeStart = { x: event.clientX, width: deptWidth.value };
+  event.preventDefault();
+}
+
+function moveDeptResize(event: PointerEvent) {
+  if (deptResizeStart && (event.currentTarget as HTMLElement).hasPointerCapture(event.pointerId)) {
+    setDeptWidth(deptResizeStart.width + event.clientX - deptResizeStart.x);
+  }
+}
+
+useResizeObserver(auditLayout, () => setDeptWidth(deptWidth.value));
+
+function handleDeptTreeWheel(event: WheelEvent) {
+  if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+    event.stopPropagation();
+    return;
+  }
+  const viewport = (event.currentTarget as HTMLElement).querySelector<HTMLElement>('.el-tree-virtual-list');
+  if (!viewport || !event.deltaY) return;
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+  viewport.scrollTop += event.deltaY * unit;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 const deptTreeRef = ref<any>();
-const deptTreeProps = { label: 'name', children: 'children' };
-const deptOptions = ref<RaDeptTreeOption[]>([]);
+const deptTreeProps = { value: 'id', label: 'name', children: 'children' };
+const defaultExpandedDeptKeys = [ALL_DEPT_ID];
+const { height: viewportHeight } = useWindowSize();
+const deptTreeHeight = computed(() => Math.max(240, viewportHeight.value - 260));
+const deptOptions = shallowRef<RaDeptTreeOption[]>([]);
+const deptLoading = ref(false);
+const deptLoadFailed = ref(false);
+let deptOptionsLoaded = false;
+let deptOptionsRequest: Promise<boolean> | undefined;
 const deptTreeOptions = computed<RaDeptTreeOption[]>(() => [
   {
     id: ALL_DEPT_ID,
@@ -427,15 +490,35 @@ function handleCertRootChange() {
   certForm.profileId = profile ? String(profile.id) : '';
 }
 
-async function loadDeptOptions() {
-  const res = await listDeptSelectTree({});
-  deptOptions.value = (res.data || []) as RaDeptTreeOption[];
+function loadDeptOptions() {
+  if (deptOptionsLoaded) return Promise.resolve(true);
+  if (deptOptionsRequest) return deptOptionsRequest;
+  deptLoading.value = true;
+  deptLoadFailed.value = false;
+  deptOptionsRequest = listDeptSelectTree({})
+    .then(async ({ data }) => {
+      deptOptions.value = data || [];
+      deptOptionsLoaded = true;
+      await nextTick();
+      if (deptName.value) deptTreeRef.value?.filter(deptName.value);
+      return true;
+    })
+    .catch(() => {
+      deptLoadFailed.value = true;
+      return false;
+    })
+    .finally(() => {
+      deptLoading.value = false;
+      deptOptionsRequest = undefined;
+    });
+  return deptOptionsRequest;
 }
 
 watch(
   deptName,
   (value) => {
     deptTreeRef.value?.filter(value);
+    if (!value) deptTreeRef.value?.setExpandedKeys(defaultExpandedDeptKeys);
   },
   { flush: 'post' }
 );
@@ -523,21 +606,36 @@ function handleDelete(row: any) {
 }
 
 /** 重置密码按钮操作 */
-function handleResetPwd(row: any) {
-  proxy
-    ?.$prompt('请输入"' + row.username + '"的新密码', '提示', {
+async function handleResetPwd(row: UserVO) {
+  try {
+    await ElMessageBox.prompt(`请输入"${row.username}"的新密码`, '重置密码', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       closeOnClickModal: false,
+      inputType: 'password',
       inputPattern: /^.{6,30}$/,
-      inputErrorMessage: '用户密码长度必须介于 6 和 30 之间'
-    })
-    .then(({ value }) => {
-      resetAuditorPassword(row.id, value).then(() => {
-        proxy?.$modal.msgSuccess('修改成功，新密码是：' + value);
-      });
-    })
-    .catch(() => {});
+      inputErrorMessage: '用户密码长度必须介于 6 和 30 之间',
+      beforeClose: async (action, instance, done) => {
+        if (instance.confirmButtonLoading) return;
+        if (action !== 'confirm') {
+          done();
+          return;
+        }
+        instance.confirmButtonLoading = true;
+        try {
+          await resetAuditorPassword(row.id, instance.inputValue);
+          done();
+        } catch {
+          // The request interceptor displays the failure; keep the prompt open to allow retry.
+        } finally {
+          instance.confirmButtonLoading = false;
+        }
+      }
+    });
+    ElMessage.success('密码重置成功');
+  } catch {
+    // The user cancelled the prompt.
+  }
 }
 
 /** 重置操作表单 */
@@ -568,7 +666,7 @@ function cancel() {
 /** 新增按钮操作 */
 async function handleAdd() {
   reset();
-  await loadDeptOptions();
+  if (!(await loadDeptOptions())) return;
   if (queryParams.value.deptId) {
     form.value.deptId = queryParams.value.deptId;
   }
@@ -579,7 +677,7 @@ async function handleAdd() {
 /** 修改按钮操作 */
 async function handleUpdate(row: any) {
   reset();
-  await loadDeptOptions();
+  if (!(await loadDeptOptions())) return;
   const userId = row.id || ids.value[0];
   getAuditorUser(userId).then((response) => {
     const user = response.data;
@@ -802,6 +900,7 @@ function closeCertDialog() {
 }
 
 onMounted(() => {
+  void loadDeptOptions();
   getList();
 });
 useRaListRefreshOnReturn(getList);
@@ -811,16 +910,104 @@ useRaListRefreshOnReturn(getList);
 .ra-audit-page {
   padding: 0;
 
+  .audit-layout {
+    display: grid;
+    grid-template-columns: minmax(240px, var(--dept-width)) minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .dept-column { position: relative; min-width: 0; }
+  .audit-content { min-width: 0; }
+
+  .auditor-row-actions {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: nowrap;
+  }
+
+  .dept-resize-handle {
+    position: absolute;
+    z-index: 1;
+    inset: 0 -16px 0 auto;
+    width: 12px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .dept-resize-handle::before {
+    content: '';
+    display: block;
+    width: 3px;
+    height: 34px;
+    margin: 40px auto 0;
+    border-radius: 2px;
+    background: var(--el-border-color);
+  }
+
+  .dept-resize-handle:hover::before,
+  .dept-resize-handle:focus-visible::before { background: var(--el-color-primary); }
+
   .dept-tree-card {
+    margin-bottom: 12px;
+
     .dept-tree-title {
+      color: var(--el-text-color-primary);
       font-size: 14px;
-      font-weight: bold;
+      font-weight: 600;
+      line-height: 20px;
     }
 
     .dept-tree {
       margin-top: 10px;
-      max-height: calc(100vh - 260px);
-      overflow-y: auto;
+      width: 100%;
+
+      :deep(.el-tree-virtual-list) {
+        box-sizing: border-box;
+        overflow-x: auto;
+        overflow-y: auto !important;
+        scrollbar-width: thin;
+      }
+      // Leave space for the horizontal scrollbar below the last virtual node.
+      :deep(.el-tree-virtual-list > div:first-child) {
+        box-sizing: content-box;
+        padding-bottom: 20px;
+      }
+      :deep(.el-tree-virtual-list::-webkit-scrollbar) {
+        display: block;
+        width: 8px;
+        height: 8px;
+      }
+      :deep(.el-tree-virtual-list::-webkit-scrollbar-thumb) {
+        background: var(--el-border-color-darker);
+        border-radius: 4px;
+      }
+      :deep(.el-virtual-scrollbar) { display: none; }
+      :deep(.el-tree-node__content) {
+        min-width: max-content;
+        padding-right: 8px;
+      }
+    }
+    .dept-tree-label {
+      white-space: nowrap;
+    }
+  }
+
+  .dept-load-error {
+    margin-top: 8px;
+    color: var(--el-text-color-secondary);
+  }
+
+  .audit-query {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 8px 0 12px;
+    padding: 12px 12px 0;
+
+    :deep(.el-form-item) {
+      margin: 0 16px 12px 0;
+      max-width: 100%;
     }
   }
 
@@ -837,5 +1024,10 @@ useRaListRefreshOnReturn(getList);
     align-items: center;
     gap: 8px;
   }
+}
+
+@media (max-width: 900px) {
+  .ra-audit-page .audit-layout { grid-template-columns: minmax(0, 1fr); }
+  .ra-audit-page .dept-resize-handle { display: none; }
 }
 </style>

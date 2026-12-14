@@ -68,7 +68,7 @@ export interface EmployeeDistributionBatchItem {
   rootName?: string;
   profileNameSnapshot?: string;
   validityYears?: number;
-  messageType: EmployeeMailType | 'NOTICE' | 'CERTIFICATE_EMAIL' | 'CERTIFICATE_DINGTALK' | 'UPLOAD';
+  messageType: EmployeeMailType | 'NOTICE' | 'CERTIFICATE_EMAIL' | 'CERTIFICATE_DINGTALK' | 'CERTIFICATE_INDEPENDENT' | 'UPLOAD';
   sendStatus: number;
   emailStatus?: string;
   dingtalkStatus?: string;
@@ -86,7 +86,8 @@ export interface EmployeeDistributionOptions {
   retryDingtalkCount?: number;
   recipients?: { name: string; domainAccount: string; email?: string }[];
   schemes?: { id: string; name: string; messageType: EmployeeMailType; confirmation: string;
-    groups?: { name: string; count: number; attachmentNames: string[]; retryOnly: boolean }[] }[];
+    groups?: { name: string; count: number; attachmentNames: string[]; retryOnly: boolean;
+      email?: boolean; dingtalk?: boolean; linked?: boolean }[] }[];
 }
 
 export interface EmployeeDistributionScheme {
@@ -97,6 +98,11 @@ export interface EmployeeDistributionScheme {
   isDefault: boolean;
   revision?: string;
   attachmentNames?: string[];
+  emailEnabled?: boolean;
+  dingtalkEnabled?: boolean;
+  linked?: boolean;
+  packageName?: string;
+  certificateDistribution?: boolean;
   email: { type: EmployeeMailType; title: string; body: string };
   dingtalk: { type: 'text' | 'markdown'; title: string; body: string };
 }
@@ -162,6 +168,8 @@ export interface EmployeeCert {
   keySource?: string;
   rootId?: number | string;
   profileId?: number | string;
+  effectiveProfileId?: number | string;
+  adDomainAccount?: string;
   raApplyId?: number | string;
   profileNameSnapshot?: string;
   raCertId?: number | string;
@@ -263,6 +271,23 @@ export interface EmployeeCertDistributionSettings extends EmployeeCertOpsSetting
   adUploadEnabled: boolean;
 }
 
+export type EmployeeCsrAttributeType = string | { oid?: string; description?: string; name?: string };
+
+export interface EmployeeCsrRule {
+  subject: { type: EmployeeCsrAttributeType; value: string }[];
+  san: { type: string; value: string }[];
+  extensions?: { key: string; value: string }[];
+}
+
+interface EmployeeCsrSubjectConstraint {
+  type: EmployeeCsrAttributeType;
+  minOccurs?: number;
+  maxOccurs?: number;
+  defaultValue?: string;
+  value?: string;
+  regex?: string;
+}
+
 export interface EmployeeEmailCertProfile {
   rootId: number | string;
   rootName: string;
@@ -277,6 +302,19 @@ export interface EmployeeEmailCertProfile {
   templateValidity?: string | null;
   issuerNotAfter?: string | null;
   supportedRsaKeySizes?: number[];
+  managed?: boolean;
+  csrRule?: EmployeeCsrRule;
+  csrTemplate?: {
+    subject?: EmployeeCsrSubjectConstraint[] | { rdns?: EmployeeCsrSubjectConstraint[] };
+    extensions?: {
+      type: EmployeeCsrAttributeType;
+      inRequest?: string;
+      required?: boolean;
+      keyUsage?: unknown;
+      extendedKeyUsage?: unknown;
+      subjectAltName?: { modes?: string[] };
+    }[];
+  };
 }
 
 export interface DistributionLog {
@@ -373,7 +411,7 @@ export interface EmployeeCertIssuanceDefault {
   rootId?: string | null;
   profileId?: string | null;
   rsaKeySize?: number | null;
-  issuanceMode: EmployeeCertIssuanceMode;
+  issuanceMode?: EmployeeCertIssuanceMode | null;
 }
 
 export const getEmployeeCertIssuanceDefault = (): Promise<Result<EmployeeCertIssuanceDefault>> =>
@@ -413,7 +451,9 @@ export const listEmployeeEmailCertProfiles = (): Promise<Result<EmployeeEmailCer
 export const saveEmployeeEmailCertProfilePolicy = (data: {
   rootId: number | string;
   profileId: number | string;
-  enabled: boolean;
+  enabled?: boolean;
+  managed?: boolean;
+  csrRule?: EmployeeCsrRule;
 }): Promise<Result<EmployeeEmailCertProfile>> =>
   request({
     url: '/ra/v1/employee-certs/email-profiles/policy',
@@ -553,7 +593,7 @@ export function submitEmployeeDistribution(selection: EmployeeDistributionSelect
     headers: { sensitive: true } }) as any;
 }
 
-export const listEmployeeDistributionSchemes = (): Promise<Result<{ schemes: EmployeeDistributionScheme[]; profiles: RaCertFilterOption[] }>> =>
+export const listEmployeeDistributionSchemes = (): Promise<Result<{ schemes: EmployeeDistributionScheme[]; profiles: RaCertFilterOption[]; boundProfiles?: RaCertFilterOption[] }>> =>
   request({ url: '/ra/v1/employee-certs/distribution-schemes', method: 'get' }) as any;
 
 export const deleteEmployeeDistributionScheme = (id: string, revision?: string): Promise<Result<boolean>> =>
@@ -675,6 +715,7 @@ export interface EmployeeAdPublication {
   sendStatus: number;
   errorMessage?: string;
   operator?: number | string;
+  operatorUsername?: string;
   employeeName?: string;
   domainAccount?: string;
   recipientEmail?: string;

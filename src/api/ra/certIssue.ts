@@ -26,6 +26,7 @@ export interface RaCertIssue {
   profileConf?: string;
   encryptionProfileValidity?: string;
   issuerNotAfter?: string;
+  generatedKeyOptions?: { algorithm?: 'RSA' | 'SM2'; sizes: number[]; defaultSize?: number };
   oldCertId?: string | number;
   serialNumber?: string;
   subject?: string;
@@ -45,7 +46,7 @@ export interface DualCertIssueInfo {
 }
 
 export interface RaCertIssueForm {
-  keyAlgorithm?: 'RSA';
+  keyAlgorithm?: 'RSA' | 'SM2';
   keySize?: number;
   issueType?: 'csr' | 'usb_key' | 'file';
   csr?: string;

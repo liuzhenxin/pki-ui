@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parse, compileScript, compileTemplate, compileStyle } from '@vue/compiler-sfc';
 import ts from 'typescript';
 import * as sass from 'sass';
-import { certificateExpiryText, effectivePortalIdleMinutes, publicNoticeStatus } from '../src/utils/publicCertForm';
+import { certificateExpiryText, effectivePortalIdleMinutes, publicCertFormData, publicNoticeStatus } from '../src/utils/publicCertForm';
 
 test.use({ channel: process.env.PLAYWRIGHT_CHANNEL });
 const root = new URL('../', import.meta.url);
@@ -42,11 +42,23 @@ test('reopening an intranet record preserves applicant origin when its serial ch
     return { form, lookupManualSerial, selectEmployee, openEdit };
   `));
   const saved: Record<string, unknown> = {};
-  const { form, lookupManualSerial, selectEmployee, openEdit } = create(async (serial: string) => serial === 'MATCHED'
-    ? { cert: { notBefore: '2026-12-03T09:00:00' }, applicant: { applicantEmployeeId: '1', applicantName: 'Auto' } }
-    : {}, async () => ({ ...saved }));
+  const { form, lookupManualSerial, selectEmployee, openEdit } = create(async (serial: string) => {
+    if (serial === 'MATCHED') return {
+      cert: { subject: 'First subject', issuer: 'First issuer', profileName: 'First profile', notBefore: '2026-12-03T09:00:00' },
+      applicant: { applicantEmployeeId: '1', applicantName: 'Auto' }
+    };
+    if (serial === 'SECOND') return { cert: { subject: 'Second subject', issuer: 'Second issuer', profileName: 'Second profile' } };
+    return {};
+  }, async () => ({ ...saved }));
+  form.serialNumber = 'SECOND';
+  await lookupManualSerial();
+  expect(form).toMatchObject({ subject: 'Second subject', issuer: 'Second issuer', profileName: 'Second profile' });
+  form.serialNumber = 'UNKNOWN';
+  await lookupManualSerial();
+  expect(form).toMatchObject({ subject: '', issuer: '', profileName: '' });
   form.serialNumber = 'MATCHED';
   await lookupManualSerial();
+  expect(form).toMatchObject({ subject: 'First subject', issuer: 'First issuer', profileName: 'First profile' });
   expect(form.applicantEmployeeId).toBe('1');
   expect(form.applicantAutoPrefilled).toBe(true);
   Object.assign(saved, form);
@@ -143,6 +155,33 @@ test('portal upload sends true multipart even when the shared Axios default is J
     await (window as any).portalApi.saveAndSubmitPublicCertPortal('portal-session', { domainName: 'example.test' }, [file]);
     await (window as any).portalApi.uploadPublicCertPortalAttachment('portal-session', 1, file);
   });
+});
+
+test('attachment deletion is confirmed, staged in the edit form and sent even when every attachment is removed', async () => {
+  for (const name of ['self.vue', 'index.vue']) {
+    const source = read(`src/views/ra/public-cert/${name}`);
+    const start = source.indexOf('async function removeEditedAttachment(');
+    const code = transpile(source.slice(start, source.indexOf('async function submitForm(', start)));
+    const item = { id: '9007199254740993', originalName: 'original.zip' };
+    const attachments = { value: [item] };
+    const form = { id: 1, removedAttachmentIds: undefined as string[] | undefined };
+    const open = { value: true };
+    const saving = { value: false };
+    let confirm = false;
+    const remove = new Function('formAttachments', 'form', 'formOpen', 'saving', 'ElMessageBox',
+      `${code}; return removeEditedAttachment;`)(attachments, form, open, saving, {
+      confirm: async () => { if (!confirm) throw new Error('cancelled'); }
+    });
+    await remove(item);
+    expect(attachments.value).toEqual([item]);
+    expect(form.removedAttachmentIds).toBeUndefined();
+    confirm = true;
+    await remove(item);
+    expect(attachments.value).toEqual([]);
+    const payload = publicCertFormData(form as any, []);
+    expect(JSON.parse(await (payload.get('certificate') as Blob).text()).removedAttachmentIds).toEqual([item.id]);
+    expect(payload.getAll('files')).toEqual([]);
+  }
 });
 
 test('employee save failures remain visible and keep the form open for retry', async () => {
@@ -282,6 +321,8 @@ function component(path: string, scoped = false) {
       name==='@/utils/businessCertificateNotice'?{businessCertificateNoticeBlocked:()=>false,businessCertificateExpired:()=>false,
         businessCertificateValidity:()=>({text:'有效',type:'success'})}:
       name==='@/api/ra/businessNoticeSettings'?window.adminApi:
+      name.endsWith('/useBusinessReminderResults')?(function(){const module={exports:{}};const exports=module.exports;
+        ${transpile(read('src/views/ra/components/useBusinessReminderResults.ts'))}return module.exports;})():
       (name.endsWith('/BusinessDeliveryLogs.vue')||name.endsWith('/BusinessReminderResultTag.vue'))?{__esModule:true,default:{template:'<div />'}}:
       name.endsWith('/BusinessNoticeSettingsDialog.vue')?{__esModule:true,default:window.BusinessNoticeSettingsDialog}:
       name==='@/api/ra/publicCert'||name==='@/api/ra/employee'?window.adminApi:
@@ -366,11 +407,13 @@ for (const width of [1440, 390]) {
     await page.addScriptTag({ content: `window.portalUtils=(function(){const module={exports:{}};const exports=module.exports;${utils};return module.exports;})();
       const statuses=['APPROVED','PENDING','DRAFT','REJECTED'];
       const certs=statuses.map((status,index)=>({id:index+1,version:0,domainName:status.toLowerCase()+'.invalid',certTypeName:'Domain',businessOwnerName:'Current',notAfter:'2030-01-01 00:00:00',approvalStatus:status,certStatus:'NORMAL',reminderEnabled:true}));
+      certs.push({...certs.find(row=>row.approvalStatus==='PENDING'),id:9,domainName:'other-review.invalid'});
       const grants=[{id:91,employeeId:5,employeeName:'Granted Employee',domainAccount:'grant-one',enabled:true}];
       window.revokedIds=[];
       window.selectedGrantIds=[];
       window.adminApi=new Proxy({
         auditPublicCerts:async(ids,approve,comment)=>{window.lastAudit={ids,approve,comment};return {data:ids.length};},
+        getPublicCert:async id=>({data:{cert:certs.find(cert=>cert.id===id),usages:[],attachments:[],auditLogs:[]}}),
         pagePublicCerts:async query=>{
           window.adminQuery=query;
           const records=certs.filter(cert=>query.approvalStatus==='HANDLED' ? ['APPROVED','REJECTED'].includes(cert.approvalStatus) : cert.approvalStatus===query.approvalStatus);
@@ -455,7 +498,34 @@ for (const width of [1440, 390]) {
       await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
     }
     if (width === 1440) {
-      await page.getByRole('row', { name: /pending\.invalid/ }).locator('.el-checkbox').click();
+      const pendingRow = page.getByRole('row', { name: /pending\.invalid/ });
+      await pendingRow.getByRole('button', { name: '审核通过' }).click();
+      const quickReview = page.getByRole('dialog', { name: '批量审核' });
+      await expect(quickReview).toContainText('确认通过所选 1 条记录');
+      await quickReview.getByPlaceholder('审核意见（选填）').fill('资料齐全');
+      await quickReview.getByRole('button', { name: '保存为常用意见' }).click();
+      await quickReview.getByRole('button', { name: '确认', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => (window as any).lastAudit)).toEqual({ ids: [2], approve: true, comment: '资料齐全' });
+
+      const otherPendingRow = page.getByRole('row', { name: /other-review\.invalid/ });
+      await pendingRow.locator('.el-checkbox').click();
+      await otherPendingRow.locator('.el-checkbox').click();
+      await pendingRow.getByRole('button', { name: '查看详情' }).click();
+      const detail = page.getByRole('dialog', { name: '录入证书详情' });
+      const header = detail.locator('.el-drawer__header');
+      await expect(header.getByRole('button', { name: '审核通过' })).toBeVisible();
+      await expect(detail.locator('.el-drawer__footer')).toHaveCount(0);
+      await header.getByRole('button', { name: '审核驳回' }).click();
+      await quickReview.getByRole('button', { name: '资料齐全' }).click();
+      await quickReview.getByRole('button', { name: '确认', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => (window as any).lastAudit)).toEqual({ ids: [2], approve: false, comment: '资料齐全' });
+      await expect(detail).toBeHidden();
+
+      for (const row of [pendingRow, otherPendingRow]) {
+        const checkbox = row.getByRole('checkbox');
+        if (await checkbox.isChecked()) await row.locator('.el-checkbox').click();
+      }
+      await pendingRow.locator('.el-checkbox').click();
       await page.getByRole('button', { name: '驳回选中' }).click();
       const review = page.getByRole('dialog', { name: '批量审核' });
       const opinion = review.getByPlaceholder('审核意见（选填）');
@@ -465,7 +535,7 @@ for (const width of [1440, 390]) {
       await page.getByRole('button', { name: '驳回选中' }).click();
       await review.getByRole('button', { name: '附件请使用 ZIP' }).click();
       await expect(opinion).toHaveValue('附件请使用 ZIP');
-      await review.locator('.el-tag__close').click();
+      await review.locator('.el-tag').filter({ hasText: '附件请使用 ZIP' }).locator('.el-tag__close').click();
       await expect(review.getByRole('button', { name: '附件请使用 ZIP' })).toHaveCount(0);
       await opinion.clear();
       await review.getByRole('button', { name: '确认', exact: true }).click();
@@ -476,9 +546,11 @@ for (const width of [1440, 390]) {
     for (const status of ['approved', 'rejected']) {
       await expect(page.getByText(`${status}.invalid`, { exact: true })).toBeVisible();
     }
-    await expect(page.getByText('pending.invalid', { exact: true })).toHaveCount(0);
+    await expect(page.locator('.table-card').getByText('pending.invalid', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '新增', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '通过选中' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '审核通过' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '审核驳回' })).toHaveCount(0);
     await page.getByRole('tab', { name: '证书台账' }).click();
     await page.getByRole('button', { name: '通知设置', exact: true }).click();
     await expect(page.getByRole('dialog', { name: '证书通知设置' })).toBeVisible();
@@ -567,7 +639,7 @@ for (const width of [1280, 834, 390]) {
       await page.addStyleTag({ content: 'body{margin:0;font-family:Arial,"Microsoft YaHei",sans-serif;box-sizing:border-box}*{box-sizing:border-box}' + layoutStyle + style.code + logoStyle.code + searchStyle.code + rowActionStyle.code + hamburgerStyle.code });
       const utils = transpile(read('src/utils/publicCertForm.ts'));
       await page.addScriptTag({ content: `window.portalUtils=(function(){const module={exports:{}};const exports=module.exports;${utils};return module.exports;})();
-        const baseCert={certTypeName:'Domain',notAfter:'2030-01-01 00:00:00',certStatus:'NORMAL'};
+        const baseCert={certTypeName:'Domain',notBefore:'2026-11-28T00:00',notAfter:'2030-01-01 00:00:00',certStatus:'NORMAL'};
         const portalRows=[
           {...baseCert,id:1,domainName:'rejected.invalid\\nalt.rejected.invalid',serialNumber:'FAW-123',issuer:'Test CA',vendor:'Test Vendor',
             businessOwnerName:'Test Maintainer',businessOwnerEmail:'maintainer@example.invalid',departmentName:'Test Department',businessOwnerAccount:'employee1',
@@ -578,7 +650,7 @@ for (const width of [1280, 834, 390]) {
         ];
         window.portalApi={
           startPublicCertPortalIam:async(account,callback)=>({iamEnabled:true,authorizeUrl:'/iam-authorize?'+new URLSearchParams({account,callback})}),
-          getPublicCertPortalAccess:async()=>({granted:true,employeeName:'Test',domainAccount:'employee1',idleMinutes:30}),
+          getPublicCertPortalAccess:async()=>({granted:true,employeeName:'张宇',domainAccount:'employee1',idleMinutes:30}),
           listPublicCertPortalTypes:async()=>[],
           searchPublicCertPortalEmployees:async()=>[],
           getPublicCertPortal:async(_token,id)=>({cert:portalRows.find(row=>row.id===id),recorderDisplay:'Original-user2',
@@ -677,11 +749,41 @@ for (const width of [1280, 834, 390]) {
         await expect(ledger.getByRole('columnheader', { name: '证书维护人' })).toBeVisible();
         await expect(ledger.getByRole('columnheader').filter({ hasText: /证书维护人|科室|证书状态|到期时间/ }))
           .toHaveText(['证书维护人', '科室', '证书状态', '到期时间']);
-        await page.getByRole('button', { name: '账户菜单' }).click();
-        await expect(page.locator('.portal-account-label')).toBeVisible();
+        const account = page.getByRole('button', { name: '账户菜单' });
+        const accountName = account.locator('.portal-account-name');
+        await expect(accountName).toHaveText('张宇');
+        expect(await accountName.evaluate(element => {
+          const styles = getComputedStyle(element);
+          const canvas = document.createElement('canvas').getContext('2d')!;
+          canvas.font = `${styles.fontWeight} ${styles.fontSize} ${styles.fontFamily}`;
+          const glyphs = canvas.measureText(element.textContent || '');
+          return element.getBoundingClientRect().height >= glyphs.actualBoundingBoxAscent + glyphs.actualBoundingBoxDescent
+            && element.scrollWidth <= element.clientWidth;
+        })).toBe(true);
+        const avatarBox = (await account.locator('.portal-user-avatar').boundingBox())!;
+        const nameBox = (await accountName.boundingBox())!;
+        expect(nameBox.x).toBeGreaterThan(avatarBox.x + avatarBox.width);
+        expect(Math.abs(avatarBox.y + avatarBox.height / 2 - nameBox.y - nameBox.height / 2)).toBeLessThan(2);
+        await account.click();
+        const accountMenu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: '退出登录' }) });
+        await expect(accountMenu).toBeVisible();
+        await expect(accountMenu.getByRole('menuitem')).toHaveText(['布局设置', '退出登录']);
+        await expect(accountMenu.getByText('张宇', { exact: true })).toHaveCount(0);
         await expect(page.getByText('个人中心', { exact: true })).toHaveCount(0);
         await page.keyboard.press('Escape');
         await page.screenshot({ path: info.outputPath('records-workspace.png'), fullPage: true, animations: 'disabled' });
+        const detailDrawer = page.getByRole('dialog', { name: '证书详情' });
+        const openCertificateDetail = async (domain: string) => {
+          await page.getByRole('row').filter({ hasText: domain }).getByRole('button', { name: '详情' }).click();
+          await page.mouse.move(0, 0);
+          await expect(detailDrawer.getByText(domain, { exact: false })).toBeVisible();
+          await expect(detailDrawer.getByText(/修改人：|修改时间：/)).toHaveCount(0);
+          await expect(detailDrawer.locator('.el-drawer__footer')).toHaveCount(0);
+        };
+        await openCertificateDetail('approved.invalid');
+        await expect(detailDrawer.getByRole('alert')).toContainText('已核对证书附件。');
+        await page.keyboard.press('Escape');
+        await expect(detailDrawer).toBeHidden();
         await selectSection('待办详情');
         await expect(reviewTags.filter({ hasText: '已驳回' })).toHaveClass(/el-tag--danger/);
         await expect(reviewTags.filter({ hasText: '审核中' })).toHaveClass(/el-tag--warning/);
@@ -689,16 +791,15 @@ for (const width of [1280, 834, 390]) {
         await expect(page.locator('.portal-count')).toHaveText('2');
         await expect(page.getByText('不应展示的旧驳回原因')).toHaveCount(0);
         await expect(page.getByRole('button', { name: '查看驳回原因' })).toHaveCount(0);
-        await page.getByRole('row').filter({ hasText: 'rejected.invalid' }).getByRole('button', { name: '详情' }).click();
-        const detailDrawer = page.getByRole('dialog', { name: '证书详情' });
-        await expect(detailDrawer.locator('.portal-recorder')).toHaveText([
-          '修改人：maintainer1', '修改时间：2026-11-16 13:00:00'
-        ]);
+        await openCertificateDetail('pending.invalid');
+        await page.keyboard.press('Escape');
+        await expect(detailDrawer).toBeHidden();
+        await openCertificateDetail('rejected.invalid');
         await expect(detailDrawer.getByRole('alert')).toHaveClass(/el-alert--error/);
         await expect(detailDrawer.getByRole('alert')).toContainText('域名需要和附件中的证书一致');
         for (const [label, value] of [
           ['证书类型', 'Domain'], ['证书序列号', 'FAW-123'], ['颁发机构', 'Test CA'], ['供应商', 'Test Vendor'],
-          ['有效期', '2030-01-01 00:00:00'], ['证书维护人', 'Test Maintainer'], ['维护人邮箱', 'maintainer@example.invalid'],
+          ['有效期', '2026-11-28 00:00:00 至 2030-01-01 00:00:00'], ['证书维护人', 'Test Maintainer'], ['维护人邮箱', 'maintainer@example.invalid'],
           ['科室', 'Test Department'], ['维护人账号', 'employee1']
         ]) {
           await expect(detailDrawer.getByRole('row').filter({ hasText: label })).toContainText(value);
@@ -712,6 +813,8 @@ for (const width of [1280, 834, 390]) {
         await expect(detailDrawer).toBeHidden();
         await page.getByRole('row').filter({ hasText: 'rejected.invalid' }).getByRole('button', { name: '修改' }).click();
         const editDrawer = page.getByRole('dialog', { name: '修改证书录入' });
+        await expect(editDrawer.getByPlaceholder('请选择生效时间')).toHaveValue('2026-11-28 00:00:00');
+        await expect(editDrawer.getByPlaceholder('请选择到期时间')).toHaveValue('2030-01-01 00:00:00');
         await expect(editDrawer.locator('.portal-recorder')).toHaveCount(0);
         await expect(editDrawer.getByRole('alert')).toContainText('请补充证书压缩包');
         await expect(editDrawer.getByRole('button', { name: '提交', exact: true })).toHaveClass(/el-button--primary/);
@@ -737,6 +840,7 @@ for (const width of [1280, 834, 390]) {
         await expect(page.getByRole('menuitem', { name: '登录设置' })).toHaveCount(0);
         await page.getByRole('menuitem', { name: '布局设置' }).click();
         const layout = page.getByRole('dialog', { name: '布局设置' });
+        await expect(layout.getByText('主题色', { exact: true })).toHaveCount(0);
         await expect(layout.getByRole('switch', { name: '显示侧栏', exact: true })).toBeAttached();
         if (width <= 960) await expect(layout.getByRole('switch', { name: '显示侧栏', exact: true })).toBeDisabled();
         await page.keyboard.press('Escape');

@@ -1,0 +1,91 @@
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .section-subtitle {
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  margin: 2px 0 10px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .section-subtitle::before {
+  display: inline-block;
+  width: 3px;
+  height: 14px;
+  margin-right: 7px;
+  border-radius: 2px;
+  background: var(--el-color-primary);
+  content: '';
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .extension-scroll-area {
+  max-height: 320px;
+  overflow: auto;
+  padding-right: 6px;
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .issue-extension-item {
+  padding: 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-extra-light);
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .issue-extension-item + .issue-extension-item {
+  margin-top: 10px;
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .issue-extension-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .san-type-select {
+  width: 150px;
+  flex: 0 0 150px;
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .san-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .key-usage-checkbox-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .key-usage-checkbox-group .el-checkbox {
+  margin-right: 0;
+  height: 24px;
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .el-dialog__footer {
+    padding: 12px 18px 16px;
+    border-top: 1px solid var(--el-border-color-lighter);
+  }
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .el-dialog__header {
+  margin-right: 0;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .el-dialog__title {
+  color: var(--el-text-color-primary);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+:is(.cert-issue-dialog, .employee-csr-rule-dialog) .el-dialog__footer {
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
