@@ -178,6 +178,21 @@ test('shows and saves key usage by OID and SAN by extension name', async ({ page
   await emailLabel.click();
   await group.getByText('目录名称', { exact: true }).click();
 
+  const headers = page.locator('.extension-header');
+  const titles = headers.locator('> span');
+  const order = ['增强密钥用法', '主体备用名称', '密钥用法', '颁发机构密钥标识符'];
+  await expect(headers.first().getByRole('button', { name: '上移' })).toBeDisabled();
+  await expect(headers.last().getByRole('button', { name: '下移' })).toBeDisabled();
+  const moveEkuUp = headers.filter({ hasText: '增强密钥用法' }).getByRole('button', { name: '上移' });
+  await moveEkuUp.click();
+  await moveEkuUp.click();
+  await expect(moveEkuUp).toBeDisabled();
+  await headers.nth(1).getByRole('button', { name: '下移' }).click();
+  await expect(titles).toHaveText(order);
+  await expect(codeSigning).toBeChecked();
+  await expect(directory).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: '数字签名', exact: true })).toBeChecked();
+
   await page.getByRole('tab', { name: '基本信息' }).click();
   await purpose.getByText('TLS 服务器', { exact: true }).click();
   await page.getByRole('option', { name: '通用终端证书', exact: true }).click();
@@ -203,6 +218,7 @@ test('shows and saves key usage by OID and SAN by extension name', async ({ page
   await expect(purpose).toContainText('通用终端证书');
   await expect(page.getByPlaceholder('请输入模板名称')).toHaveValue('邮件服务设备');
   await page.getByRole('tab', { name: '扩展信息' }).click();
+  await expect(titles).toHaveText(order);
   await expect(email).toBeChecked();
   await expect(directory).toBeChecked();
   await expect(codeSigning).toBeChecked();

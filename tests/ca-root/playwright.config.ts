@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 export default defineConfig({
   testDir: '.',
-  testMatch: 'certificate-list.spec.ts',
+  testMatch: ['certificate-list.spec.ts', 'crl-publisher.spec.ts'],
   outputDir: '/tmp/ca-root-browser-results',
   use: {
     baseURL: 'http://127.0.0.1:4388',

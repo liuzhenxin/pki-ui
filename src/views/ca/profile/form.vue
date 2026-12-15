@@ -1065,6 +1065,7 @@ function addExtension() {
     form.extensions = [];
   }
   form.extensions.push({
+    rowKey: Symbol('extension'),
     type: '',
     required: false,
     critical: false,
@@ -1076,6 +1077,16 @@ function addExtension() {
   selectedKeyUsages.value.push([]);
   selectedExtendedKeyUsages.value.push([]);
   selectedSubjectAltNameModes.value.push([]);
+}
+
+function moveExtension(index: number, step: -1 | 1) {
+  const target = index + step;
+  if (target < 0 || target >= form.extensions.length) return;
+
+  // 三组勾选状态按扩展下标保存，移动时必须一起换位。
+  for (const rows of [form.extensions, selectedKeyUsages.value, selectedExtendedKeyUsages.value, selectedSubjectAltNameModes.value]) {
+    [rows[index], rows[target]] = [rows[target], rows[index]];
+  }
 }
 
 /** 删除扩展 */
@@ -1400,6 +1411,7 @@ async function getProfileDetail(id: string | number) {
             if (!ext) return null;
 
             const extData: any = {
+              rowKey: Symbol('extension'),
               original: ext,
               type: getProfileExtensionType(ext.type),
               required: !!ext.required,
@@ -1878,12 +1890,24 @@ onMounted(() => {
           <el-tab-pane v-if="!isDualEntityTemplate" label="扩展信息" name="extensions">
             <div class="extensions-container">
               <div v-if="form.extensions && form.extensions.length > 0">
-                <div v-for="(ext, index) in form.extensions" :key="index" class="extension-item">
+                <div v-for="(ext, index) in form.extensions" :key="ext.rowKey" class="extension-item">
                   <el-card shadow="hover">
                     <template #header>
                       <div class="extension-header">
                         <span>{{ getExtensionLabel(ext.type) }}</span>
-                        <el-button type="danger" size="small" icon="Delete" @click="removeExtension(index)">删除 </el-button>
+                        <el-space wrap>
+                          <el-button type="primary" size="small" icon="Top" :disabled="index === 0" @click="moveExtension(index, -1)">上移</el-button>
+                          <el-button
+                            type="primary"
+                            size="small"
+                            icon="Bottom"
+                            :disabled="index === form.extensions.length - 1"
+                            @click="moveExtension(index, 1)"
+                          >
+                            下移
+                          </el-button>
+                          <el-button type="danger" size="small" icon="Delete" @click="removeExtension(index)">删除</el-button>
+                        </el-space>
                       </div>
                     </template>
                     <el-form-item label="扩展类型">
@@ -2270,9 +2294,12 @@ onMounted(() => {
 
     .extension-header {
       display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
       justify-content: space-between;
       align-items: center;
       font-weight: 600;
+      overflow-wrap: anywhere;
     }
 
     .keyusages-checkbox-list {

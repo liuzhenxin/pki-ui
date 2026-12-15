@@ -255,6 +255,34 @@ it('uses the fixed CA purpose even when legacy metadata or the profile name sugg
   expect(savedConf().metadata.purpose).toBe('RootCA');
 });
 
+it('新增扩展可以上移，删除后仅剩的扩展不能再移动', async () => {
+  await open(fixture('10y', true));
+  const action = (index: number, label: string) =>
+    wrapper
+      .findAll('.extension-header')
+      [index].findAll('button')
+      .find((button) => button.text() === label)!;
+  expect(action(0, '上移').element.disabled).toBe(true);
+  expect(action(0, '下移').element.disabled).toBe(true);
+  await wrapper
+    .findAll('button')
+    .find((button) => button.text() === '添加扩展')!
+    .trigger('click');
+  const added = wrapper.findAll('.extension-item')[1];
+  await added.get('select').setValue('AuthorityKeyIdentifier');
+  await action(1, '上移').trigger('click');
+  expect(wrapper.get('.extension-item').element).toBe(added.element);
+  expect(action(0, '下移').element.disabled).toBe(false);
+  await save();
+  expect(savedConf().extensions.map((ext: { type: { oid: string } }) => ext.type.oid)).toEqual(['2.5.29.35', '2.5.29.15']);
+
+  await action(0, '删除').trigger('click');
+  expect(wrapper.findAll('.extension-header')).toHaveLength(1);
+  expect(wrapper.get('.extension-header').text()).toContain('密钥用法');
+  expect(action(0, '上移').element.disabled).toBe(true);
+  expect(action(0, '下移').element.disabled).toBe(true);
+});
+
 it('shows and saves legacy SAN mapping targets using the same names as the extension options', async () => {
   const data = fixture();
   const conf = JSON.parse(data.conf);

@@ -48,8 +48,34 @@
             <el-button v-hasPermi="['ca:publisher:export']" type="warning" plain icon="Download" @click="handleExport">导出</el-button>
           </el-col>
           <el-col :span="1.5">
-            <el-button v-hasPermi="['ca:publisher:remove']" type="danger" plain icon="Delete" :disabled="multiple" @click="handleDelete()"
-              >删除</el-button
+            <el-button
+              v-hasPermi="['ca:publisher:modify']"
+              type="success"
+              plain
+              :disabled="!selected.length || selected.some((item) => item.enabled !== false)"
+              @click="lifecycle?.open('enable', selected)"
+              >批量启用</el-button
+            >
+          </el-col>
+          <el-col :span="1.5">
+            <el-button
+              v-hasPermi="['ca:publisher:modify']"
+              type="warning"
+              plain
+              :disabled="!selected.length || selected.some((item) => item.enabled === false)"
+              @click="lifecycle?.open('disable', selected)"
+              >批量停用</el-button
+            >
+          </el-col>
+          <el-col :span="1.5">
+            <el-button
+              v-hasPermi="['ca:publisher:remove']"
+              type="danger"
+              plain
+              icon="Delete"
+              :disabled="!selected.length || selected.some((item) => item.enabled !== false)"
+              @click="lifecycle?.open('delete', selected)"
+              >批量删除</el-button
             >
           </el-col>
           <el-col :span="1.5">
@@ -76,6 +102,11 @@
             <el-tag v-else type="info">{{ scope.row.type || '-' }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="状态" align="center" width="86">
+          <template #default="{ row }">
+            <el-tag :type="row.enabled === false ? 'info' : 'success'" size="small">{{ row.enabled === false ? '已停用' : '已启用' }}</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="关联根CA" align="center" min-width="150">
           <template #default="scope">
             <template v-if="scope.row.rootIds && scope.row.rootIds.length">
@@ -97,8 +128,16 @@
             <span>{{ scope.row.createTime || '-' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" fixed="right" width="220" class-name="small-padding fixed-width">
+        <el-table-column label="操作" fixed="right" width="325" class-name="small-padding fixed-width">
           <template #default="scope">
+            <el-button
+              v-if="scope.row.enabled !== false && canSync(scope.row)"
+              v-hasPermi="['ca:publisher:publish']"
+              link
+              type="primary"
+              @click="historyDialog?.open(scope.row)"
+              >历史同步</el-button
+            >
             <el-tooltip content="查看" placement="top">
               <el-button v-hasPermi="['ca:publisher:detail']" link type="primary" icon="View" @click="handleDetail(scope.row)"></el-button>
             </el-tooltip>
@@ -114,8 +153,23 @@
                 @click="handleTestConnection(scope.row)"
               ></el-button>
             </el-tooltip>
-            <el-tooltip content="删除" placement="top">
-              <el-button v-hasPermi="['ca:publisher:remove']" link type="danger" icon="Delete" @click="handleDelete(scope.row)"></el-button>
+            <el-button
+              v-hasPermi="['ca:publisher:modify']"
+              link
+              :type="scope.row.enabled === false ? 'success' : 'warning'"
+              @click="lifecycle?.open(scope.row.enabled === false ? 'enable' : 'disable', [scope.row])"
+              >{{ scope.row.enabled === false ? '启用' : '停用' }}</el-button
+            >
+            <el-tooltip :content="scope.row.enabled === false ? '删除' : '请先停用再删除'" placement="top">
+              <el-button
+                v-hasPermi="['ca:publisher:remove']"
+                link
+                type="danger"
+                icon="Delete"
+                aria-label="删除发布者"
+                :disabled="scope.row.enabled !== false"
+                @click="lifecycle?.open('delete', [scope.row])"
+              ></el-button>
             </el-tooltip>
           </template>
         </el-table-column>
@@ -137,6 +191,8 @@
               <el-option label="发布中" value="PROCESSING" />
               <el-option label="发布成功" value="SUCCESS" />
               <el-option label="发布失败" value="FAILED" />
+              <el-option label="已跳过" value="SKIPPED" />
+              <el-option label="已取消" value="CANCELLED" />
             </el-select>
           </el-col>
           <el-col :span="1.5">
@@ -158,16 +214,20 @@
       </template>
 
       <el-table v-loading="queueLoading" border :data="queueList" @selection-change="handleQueueSelectionChange" size="small">
-        <el-table-column type="selection" width="40" align="center" />
+        <el-table-column type="selection" :selectable="canRetry" width="40" align="center" />
         <el-table-column type="index" label="序号" width="60" align="center" />
         <el-table-column label="证书ID" align="center" prop="certId" width="100" />
-        <el-table-column label="证书类型" align="center" prop="certType" width="100">
+        <el-table-column label="发布任务" align="center" prop="certType" width="100">
           <template #default="scope">
             <el-tag v-if="scope.row.certType === 'SIGNING'" type="primary" size="small">签名</el-tag>
             <el-tag v-else-if="scope.row.certType === 'ENCRYPTION'" type="warning" size="small">加密</el-tag>
             <el-tag v-else-if="scope.row.certType === 'REVOKE'" type="danger" size="small">吊销</el-tag>
             <el-tag v-else-if="scope.row.certType === 'HOLD'" type="info" size="small">冻结</el-tag>
             <el-tag v-else-if="scope.row.certType === 'RESUME'" type="success" size="small">解冻</el-tag>
+            <el-tag v-else-if="scope.row.certType === 'HISTORY'" size="small">历史同步</el-tag>
+            <el-tag v-else-if="scope.row.certType === 'EXPIRY'" type="warning" size="small">过期处理</el-tag>
+            <el-tag v-else-if="scope.row.certType === 'RENEW'" size="small">续期</el-tag>
+            <el-tag v-else-if="scope.row.certType === 'UPDATE'" size="small">换证</el-tag>
             <span v-else>-</span>
           </template>
         </el-table-column>
@@ -178,13 +238,15 @@
             <el-tag v-else-if="scope.row.status === 'PROCESSING'" type="warning" size="small">发布中</el-tag>
             <el-tag v-else-if="scope.row.status === 'SUCCESS'" type="success" size="small">成功</el-tag>
             <el-tag v-else-if="scope.row.status === 'FAILED'" type="danger" size="small">失败</el-tag>
+            <el-tag v-else-if="scope.row.status === 'SKIPPED'" type="info" size="small">已跳过</el-tag>
+            <el-tag v-else-if="scope.row.status === 'CANCELLED'" type="info" size="small">已取消</el-tag>
             <span v-else>{{ scope.row.status }}</span>
           </template>
         </el-table-column>
         <el-table-column label="重试次数" align="center" prop="retryCount" width="90" />
-        <el-table-column label="错误信息" align="center" prop="errorMessage" min-width="200" :show-overflow-tooltip="true">
+        <el-table-column label="处理说明" align="center" prop="errorMessage" min-width="200" :show-overflow-tooltip="true">
           <template #default="scope">
-            <span :style="{ color: scope.row.errorMessage ? 'var(--el-color-danger)' : '' }">{{ scope.row.errorMessage || '-' }}</span>
+            <span :style="{ color: scope.row.status === 'FAILED' ? 'var(--el-color-danger)' : '' }">{{ scope.row.errorMessage || '-' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="下次重试" align="center" prop="nextRetryTime" width="170">
@@ -194,7 +256,7 @@
         </el-table-column>
         <el-table-column label="操作" fixed="right" width="80" align="center">
           <template #default="scope">
-            <el-tooltip content="重试" placement="top">
+            <el-tooltip v-if="canRetry(scope.row)" content="重试" placement="top">
               <el-button
                 v-hasPermi="['ca:publisher:retry']"
                 link
@@ -217,6 +279,8 @@
       />
     </el-card>
 
+    <PublisherLifecycle ref="lifecycle" @changed="refreshAfterStatusChange" />
+    <HistorySync ref="historyDialog" :root-name="rootName" />
     <!-- 新增/修改/查看对话框 -->
     <el-dialog :title="title" v-model="open" width="800px" append-to-body @close="resetForm">
       <el-form ref="publisherFormRef" :model="form" :rules="rules" label-width="120px" :disabled="readonly">
@@ -227,6 +291,7 @@
           <el-select v-model="form.type" placeholder="请选择发布者类型" style="width: 100%" :disabled="readonly" @change="handleTypeChange">
             <el-option label="LDAP / AD" value="LDAP" />
             <el-option label="数据库" value="DATABASE" />
+            <el-option label="文件系统（CRL）" value="FILE" />
           </el-select>
         </el-form-item>
 
@@ -234,12 +299,13 @@
           <el-select v-model="form.rootIds" multiple clearable filterable placeholder="不选择 = 全局发布者（不参与证书发布）" style="width: 100%">
             <el-option v-for="r in rootOptions" :key="r.id" :label="r.name || 'CA-' + r.id" :value="r.id" />
           </el-select>
-          <div class="form-tip">关联后，该根CA的证书签发/吊销会发布到此发布者；HTTP/OCSP 类型不可绑定（仅用于 CRL 发布）</div>
+          <div v-if="form.type === 'FILE' && fileConfig.publishPurpose === 'CRL'" class="form-tip">关联后，该根 CA 的 CRL 可以发布到这个目标。</div>
+          <div v-else class="form-tip">关联后，该根 CA 的证书签发和吊销记录会发布到此发布者。</div>
         </el-form-item>
 
         <!-- === 高级模式切换 === -->
         <el-form-item v-if="form.type && !readonly">
-          <el-switch v-model="advancedMode" active-text="高级模式 (JSON)" inactive-text="表单模式" />
+          <el-switch v-model="advancedMode" @change="toggleMode" active-text="高级模式 (JSON)" inactive-text="表单模式" />
         </el-form-item>
 
         <!-- === 表单模式：类型特定配置 === -->
@@ -375,15 +441,74 @@
           <!-- FILE 配置 -->
           <template v-if="form.type === 'FILE'">
             <el-divider content-position="left">文件输出配置</el-divider>
+            <el-form-item label="发布用途">
+              <el-select v-model="fileConfig.publishPurpose">
+                <el-option label="证书和 CRL" value="BOTH" />
+                <el-option label="仅证书" value="CERT" />
+                <el-option label="仅 CRL" value="CRL" />
+              </el-select>
+            </el-form-item>
             <el-form-item label="输出路径" prop="filePath">
               <el-input v-model="fileConfig.path" placeholder="/data/certs/published" />
+              <div v-if="fileConfig.publishPurpose === 'CRL'" class="form-tip">固定分发地址请填写 Web 共享目录内的完整 .crl 文件路径。</div>
             </el-form-item>
-            <el-form-item label="文件名模式">
+            <el-form-item v-if="fileConfig.publishPurpose !== 'CRL'" label="证书文件名模式">
               <el-input v-model="fileConfig.filenamePattern" placeholder="{serialNumber}.pem" />
               <div class="form-tip">支持 {serialNumber}、{subjectCn} 占位符</div>
             </el-form-item>
             <el-form-item label="自动创建目录">
               <el-switch v-model="fileConfig.createDirs" />
+            </el-form-item>
+          </template>
+
+          <template v-if="certificateTarget(form.type, fileConfig.publishPurpose)">
+            <el-divider content-position="left">证书发布策略</el-divider>
+            <el-form-item label="发布范围">
+              <el-radio-group v-model="policy.usage">
+                <el-radio value="ALL">全部证书</el-radio>
+                <el-radio value="SIGNING">仅签名证书</el-radio>
+                <el-radio value="ENCRYPTION">仅加密证书</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item label="证书模板">
+              <el-select
+                v-model="policy.profileIds"
+                multiple
+                filterable
+                allow-create
+                clearable
+                placeholder="全部模板，可选择或输入模板 ID"
+                @visible-change="loadProfiles"
+              >
+                <el-option v-for="item in profiles" :key="item.id" :label="item.name" :value="String(item.id)" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="历史同步">
+              <el-switch v-model="policy.syncOnBind" active-text="首次关联根 CA 时自动同步" />
+              <div class="form-tip">关闭后仍可从发布者列表手动同步。已关联但从未同步的根 CA 也会在开启后同步一次。</div>
+            </el-form-item>
+            <el-form-item label="历史范围">
+              <el-select v-model="policy.historyScope">
+                <el-option label="仅有效证书" value="VALID" />
+                <el-option label="未过期证书（含已吊销、已冻结）" value="UNEXPIRED" />
+                <el-option label="全部历史证书" value="ALL" />
+              </el-select>
+              <div v-if="policy.historyScope === 'ALL' && policy.expiryAction === 'DELETE'" class="form-tip">
+                删除策略下，历史同步跳过已过期证书。
+              </div>
+            </el-form-item>
+            <el-form-item label="过期处理">
+              <el-select v-model="policy.expiryAction">
+                <el-option label="保留发布记录" value="KEEP" />
+                <el-option v-if="form.type === 'DATABASE'" label="标记为已过期（需要状态列）" value="MARK_EXPIRED" />
+                <el-option label="删除发布目标中匹配的证书" value="DELETE" />
+              </el-select>
+              <div v-if="policy.expiryAction === 'DELETE'" class="form-tip">
+                首次扫描也会处理已过期的证书。仅删除发布目标中的匹配记录，不影响 CA 证书库。
+              </div>
+            </el-form-item>
+            <el-form-item v-if="policy.expiryAction !== 'KEEP'" label="检查周期">
+              <el-input-number v-model="policy.expiryIntervalMinutes" :min="1" :max="10080" :precision="0" />　分钟
             </el-form-item>
           </template>
 
@@ -397,6 +522,16 @@
               <el-input-number v-model="httpConfig.timeout" :min="1000" :max="60000" :step="1000" />
             </el-form-item>
           </template>
+
+          <el-form-item
+            v-if="(form.type === 'FILE' && fileConfig.publishPurpose === 'CRL') || form.type === 'HTTP' || form.type === 'OCSP'"
+            label="CRL 发布格式"
+          >
+            <el-select v-model="crlFormat">
+              <el-option label="PEM" value="PEM" />
+              <el-option label="DER" value="DER" />
+            </el-select>
+          </el-form-item>
         </template>
 
         <!-- === 高级模式：JSON 编辑器 === -->
@@ -459,6 +594,10 @@
 
 <script setup name="CaPublisher" lang="ts">
 import { getCurrentInstance, reactive, ref } from 'vue';
+import { listProfile } from '@/api/ca/profile';
+import HistorySync from './HistorySync.vue';
+import PublisherLifecycle from './PublisherLifecycle.vue';
+import type { PublisherCO } from '@/api/ca/publisher/types';
 import { ElMessage, ElMessageBox, type UploadInstance } from 'element-plus';
 import { UploadFilled } from '@element-plus/icons-vue';
 import {
@@ -466,7 +605,6 @@ import {
   getPublisher,
   savePublisher,
   modifyPublisher,
-  removePublisher,
   exportPublisher,
   pagePublishQueue,
   retryPublish,
@@ -482,7 +620,8 @@ const { proxy } = getCurrentInstance() as any;
 const loading = ref(true);
 const showSearch = ref(true);
 const ids = ref<(string | number)[]>([]);
-const multiple = ref(true);
+const selected = ref<PublisherCO[]>([]);
+const lifecycle = ref<InstanceType<typeof PublisherLifecycle>>();
 const total = ref(0);
 const title = ref('');
 const open = ref(false);
@@ -496,6 +635,64 @@ const testPassed = ref(false);
 const testing = ref(false);
 const testMessage = ref('');
 const originalConf = ref('');
+const historyDialog = ref<InstanceType<typeof HistorySync>>();
+const profiles = ref<{ id?: string | number; name: string }[]>([]);
+const policy = ref(defaultPolicy());
+let baseConfig: Record<string, any> = {};
+let initialFields = '';
+let initialPolicy = '';
+let testedTarget = '';
+
+function defaultPolicy(newDb = false) {
+  return {
+    usage: 'ALL',
+    profileIds: [] as string[],
+    syncOnBind: false,
+    historyScope: 'VALID',
+    expiryAction: newDb ? 'DELETE' : 'KEEP',
+    expiryIntervalMinutes: 60
+  };
+}
+function certificateTarget(type?: string, purpose?: string) {
+  return type === 'DATABASE' || type === 'LDAP' || (type === 'FILE' && String(purpose || 'BOTH').toUpperCase() !== 'CRL');
+}
+function canSync(row: PublisherCO) {
+  if (!row.rootIds?.length) return false;
+  try {
+    return certificateTarget(row.type, JSON.parse(row.conf || '{}')?.publishPurpose);
+  } catch {
+    return false;
+  }
+}
+async function loadProfiles(show: boolean) {
+  if (show && !profiles.value.length) {
+    const response = await listProfile();
+    profiles.value = response.data || [];
+  }
+}
+function toggleMode() {
+  const type = form.value.type || '';
+  if (advancedMode.value) form.value.conf = buildConfFromFields(type);
+  else {
+    try {
+      const value = JSON.parse(form.value.conf || '{}');
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+      parseConfToFields(form.value.conf, type);
+    } catch {
+      advancedMode.value = true;
+      ElMessage.warning('请先修正 JSON 配置');
+    }
+  }
+}
+function targetFields(conf: string) {
+  try {
+    const obj = JSON.parse(conf || '{}');
+    delete obj.publicationPolicy;
+    return JSON.stringify(obj);
+  } catch {
+    return conf;
+  }
+}
 
 const queryFormRef = ref();
 const publisherFormRef = ref();
@@ -557,9 +754,13 @@ const dbConfig = reactive({
 
 const fileConfig = reactive({
   path: '',
+  filename: '',
   filenamePattern: '{serialNumber}.pem',
-  createDirs: true
+  createDirs: true,
+  publishPurpose: 'BOTH'
 });
+
+const crlFormat = ref<'PEM' | 'DER'>('PEM');
 
 const httpConfig = reactive({
   url: '',
@@ -591,6 +792,14 @@ function parseConfToFields(confStr: string | undefined, type: string) {
       return;
     }
   }
+  baseConfig = conf;
+  policy.value = {
+    ...defaultPolicy(!form.value.id && type === 'DATABASE'),
+    ...conf.publicationPolicy,
+    profileIds: (conf.publicationPolicy?.profileIds || []).map(String)
+  };
+  initialPolicy = JSON.stringify(policy.value);
+  crlFormat.value = String(conf.crlFormat || '').toUpperCase() === 'DER' ? 'DER' : 'PEM';
   switch (type) {
     case 'LDAP':
       ldapConfig.url = conf.url || '';
@@ -620,9 +829,11 @@ function parseConfToFields(confStr: string | undefined, type: string) {
       dbConfig.upsertEnabled = conf.upsertEnabled !== false;
       break;
     case 'FILE':
-      fileConfig.path = conf.path || '';
+      fileConfig.path = conf.path || conf.directory || conf.dir || '';
+      fileConfig.filename = conf.filename || conf.fileName || '';
       fileConfig.filenamePattern = conf.filenamePattern || '{serialNumber}.pem';
       fileConfig.createDirs = conf.createDirs !== false;
+      fileConfig.publishPurpose = String(conf.publishPurpose || 'BOTH').toUpperCase();
       break;
     case 'HTTP':
     case 'OCSP':
@@ -630,9 +841,23 @@ function parseConfToFields(confStr: string | undefined, type: string) {
       httpConfig.timeout = conf.timeout || 5000;
       break;
   }
+  initialFields = JSON.stringify(connectionFields(type));
 }
 
-function buildConfFromFields(type: string): string {
+function buildConfFromFields(type: string) {
+  const fields = connectionFields(type);
+  const conf = form.value.id && JSON.stringify(fields) === initialFields ? { ...baseConfig } : { ...baseConfig, ...fields };
+  delete conf.publicationPolicy;
+  if (
+    certificateTarget(type, fileConfig.publishPurpose) &&
+    (!form.value.id || baseConfig.publicationPolicy || initialPolicy !== JSON.stringify(policy.value))
+  ) {
+    conf.publicationPolicy = policy.value;
+  }
+  return JSON.stringify(conf, null, 2);
+}
+
+function connectionFields(type: string) {
   let conf: any = {};
   switch (type) {
     case 'LDAP':
@@ -669,16 +894,19 @@ function buildConfFromFields(type: string): string {
     case 'FILE':
       conf = {
         path: fileConfig.path,
+        filename: fileConfig.filename || undefined,
         filenamePattern: fileConfig.filenamePattern,
-        createDirs: fileConfig.createDirs
+        createDirs: fileConfig.createDirs,
+        publishPurpose: fileConfig.publishPurpose,
+        crlFormat: fileConfig.publishPurpose === 'CRL' ? crlFormat.value : undefined
       };
       break;
     case 'HTTP':
     case 'OCSP':
-      conf = { url: httpConfig.url, timeout: httpConfig.timeout };
+      conf = { url: httpConfig.url, timeout: httpConfig.timeout, crlFormat: crlFormat.value };
       break;
   }
-  return JSON.stringify(conf, null, 2);
+  return conf;
 }
 
 function resetTypeConfigs() {
@@ -709,7 +937,8 @@ function resetTypeConfigs() {
     revokeReasonColumn: '',
     upsertEnabled: true
   });
-  Object.assign(fileConfig, { path: '', filenamePattern: '{serialNumber}.pem', createDirs: true });
+  Object.assign(fileConfig, { path: '', filename: '', filenamePattern: '{serialNumber}.pem', createDirs: true, publishPurpose: 'BOTH' });
+  crlFormat.value = 'PEM';
   Object.assign(httpConfig, { url: '', timeout: 5000 });
 }
 
@@ -746,6 +975,10 @@ function resetForm() {
   testing.value = false;
   testMessage.value = '';
   originalConf.value = '';
+  baseConfig = {};
+  initialFields = '';
+  testedTarget = '';
+  policy.value = defaultPolicy();
   resetTypeConfigs();
   form.value = { id: undefined, name: undefined, type: undefined, conf: undefined, rootIds: [] };
   publisherFormRef.value?.resetFields();
@@ -763,7 +996,7 @@ function resetQuery() {
 
 function handleSelectionChange(selection: any[]) {
   ids.value = selection.map((item) => item.id);
-  multiple.value = !selection.length;
+  selected.value = selection;
 }
 
 function handleAdd() {
@@ -805,14 +1038,18 @@ function effectiveConf(): string {
 function needTestBeforeSave(): boolean {
   const type = form.value.type || '';
   if (type !== 'LDAP' && type !== 'DATABASE') return false;
-  if (testPassed.value) return false;
+  if (testPassed.value && testedTarget === targetFields(effectiveConf())) return false;
   if (!form.value.id) return true; // 新增必须测试通过
   // 修改：仅连接/映射配置变更时需要重测
-  return (originalConf.value || '').trim() !== effectiveConf().trim();
+  return targetFields(originalConf.value) !== targetFields(effectiveConf());
 }
 
 function submitForm() {
   if (!advancedMode.value && form.value.type) {
+    if (policy.value.expiryAction === 'MARK_EXPIRED' && !dbConfig.statusColumn.trim()) {
+      ElMessage.warning('标记过期需要配置证书状态列');
+      return;
+    }
     form.value.conf = buildConfFromFields(form.value.type);
   }
   if (needTestBeforeSave()) {
@@ -856,6 +1093,7 @@ function handlePreviewTest() {
       const result = response?.data || {};
       const connected = result.connected === true;
       const missing = result.missingColumns?.length || 0;
+      testedTarget = targetFields(conf);
       testPassed.value = connected && missing === 0;
       testMessage.value = result.message || (testPassed.value ? '测试通过' : '测试未通过');
     })
@@ -868,19 +1106,13 @@ function handlePreviewTest() {
     });
 }
 
-function handleDelete(row?: any) {
-  const deleteIds = row?.id || ids.value;
-  ElMessageBox.confirm('是否确认删除发布者编号为"' + deleteIds + '"的数据项？', '警告', {
-    confirmButtonText: '确定',
-    cancelButtonText: '取消',
-    type: 'warning'
-  })
-    .then(() => removePublisher(Array.isArray(deleteIds) ? deleteIds : [deleteIds]))
-    .then(() => {
-      getList();
-      ElMessage.success('删除成功');
-    })
-    .catch(() => {});
+function refreshAfterStatusChange() {
+  getList();
+  if (queueOpen.value) getQueueList();
+}
+
+function canRetry(row: { status?: string }) {
+  return row.status === 'FAILED';
 }
 
 function handleImport() {
@@ -956,7 +1188,16 @@ function handleTypeChange(type: string) {
   testing.value = false;
   testMessage.value = '';
   resetTypeConfigs();
-  parseConfToFields(form.value.conf, type);
+  form.value.conf = '';
+  parseConfToFields('', type);
+  if (type === 'DATABASE' && !form.value.id) {
+    dbConfig.statusColumn = 'status';
+    dbConfig.revokeReasonColumn = 'revoke_reason';
+  }
+  if (type === 'FILE' && !form.value.id) {
+    fileConfig.publishPurpose = 'CRL';
+    crlFormat.value = 'DER';
+  }
 }
 
 function applyConfTemplate() {

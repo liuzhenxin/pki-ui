@@ -111,3 +111,48 @@ export function testPublisherConfig(data: { co: { type?: string; conf?: string }
     data
   }) as any;
 }
+
+export interface HistoryProgress {
+  rootId: string;
+  status: 'RUNNING' | 'CANCELLED' | 'COMPLETED';
+  enqueuedCount: number;
+}
+
+export function startHistorySync(data: {
+  publisherId: string | number;
+  rootId?: string | number;
+  fromMillis?: number;
+  toMillis?: number;
+  onlyMissing: boolean;
+}) {
+  return request({ url: '/ca/v1/publishers/sync-history', method: 'post', data });
+}
+
+export function getHistoryProgress(id: string | number): Promise<Result<HistoryProgress[]>> {
+  return request({ url: `/ca/v1/publishers/${id}/sync-history`, method: 'get' }) as any;
+}
+
+export function cancelHistorySync(id: string | number) {
+  return request({ url: `/ca/v1/publishers/${id}/sync-history/cancel`, method: 'post' });
+}
+
+export interface PublisherImpact {
+  id: string;
+  name: string;
+  type: string;
+  enabled: boolean;
+  tableName?: string;
+  roots: number;
+  pending: number;
+  processing: number;
+  history: number;
+  expiry: number;
+}
+
+export function previewPublisherImpact(ids: (string | number)[]): Promise<Result<PublisherImpact[]>> {
+  return request({ url: '/ca/v1/publishers/impact', method: 'post', data: ids }) as any;
+}
+
+export function changePublisherStatus(ids: (string | number)[], enabled: boolean) {
+  return request({ url: `/ca/v1/publishers/${enabled ? 'enable' : 'disable'}`, method: 'post', data: ids });
+}
