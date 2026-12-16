@@ -212,7 +212,7 @@ test('USB and file issuance carry the selected signing key size and keep CSR and
     compilerOptions: { bindingMetadata: compiled.bindings } }).errors).toEqual([]);
   const params = issue.template!.content.slice(issue.template!.content.indexOf('class="issue-info-grid issue-validity-grid"'),
     issue.template!.content.indexOf('class="csr-form-item"'));
-  expect(params).toMatch(/生效时间[\s\S]*有效期[\s\S]*模板上限[\s\S]*签发CA到期时间[\s\S]*密钥长度[\s\S]*label="到期时间"/);
+  expect(params).toMatch(/生效时间[\s\S]*有效期[\s\S]*模板上限[\s\S]*签发CA到期时间[\s\S]*密钥算法[\s\S]*label="到期时间"/);
 
   expect(params).toContain('v-if="issueValidityPreview.expiry" label="到期时间"');
 
@@ -223,6 +223,12 @@ test('USB and file issuance carry the selected signing key size and keep CSR and
   for (const scenario of [
     { source: 'usb_key', algorithm: 'RSA', size: 4096 },
     { source: 'usb_key', algorithm: 'SM2', size: 256 },
+    { source: 'usb_key', algorithm: 'SM2', size: 256, sm2Kmc: true },
+    { source: 'usb_key', algorithm: 'SM2', size: 256, sm2Kmc: true, importDenied: true },
+    { source: 'usb_key', algorithm: 'SM2', size: 256, sm2Kmc: true, certImportDenied: true, refreshDenied: true },
+    { source: 'usb_key', algorithm: 'SM2', size: 256, sm2Kmc: true, caDenied: true },
+    { source: 'usb_key', algorithm: 'SM2', size: 256, sm2Kmc: true, unknownResult: true },
+    { source: 'file', algorithm: 'SM2', size: 256, sm2Kmc: true },
     { source: 'file', algorithm: 'RSA', size: 4096 },
     { source: 'usb_key', algorithm: 'RSA', size: 4096, denied: true },
     { source: 'usb_key', algorithm: 'RSA', size: 4096, empty: true },
@@ -233,7 +239,10 @@ test('USB and file issuance carry the selected signing key size and keep CSR and
     const calls: any[] = [];
     const errors: string[] = [];
     const keys: any[][] = [];
+    const imports: any[][] = [];
     const stop = new Error('stop after request capture');
+    let refreshes = 0;
+    const issueOpen = { value: true }, issueResultOpen = { value: false };
     const submit = init({
       current: { value: { businessType: 'cert_apply', businessId: 1,
         generatedKeyOptions: scenario.algorithm ? { algorithm: scenario.algorithm, sizes: [scenario.size] } : undefined } },
@@ -242,6 +251,8 @@ test('USB and file issuance carry the selected signing key size and keep CSR and
         provider: 'GM3000', device: 'Device', appName: 'App', containerName: 'Container', pin: 'test', csr: 'existing-csr',
         fileFormat: 'PKCS12', filePassword: 'test-only' },
       isPostQuantumUpdate: { value: false }, isCertUpdate: { value: false }, isRsaKmcEncryption: { value: !!scenario.kmc },
+      isSm2KmcSingle: { value: !!scenario.sm2Kmc },
+      issueKeyOptions: { value: { choices: scenario.algorithm ? [{ keyAlgorithm: scenario.algorithm, keySize: scenario.size }] : [] } },
       showGeneratedKeySize: { value: !scenario.kmc && scenario.source !== 'csr' }, generatedKeySizeError: { value: '' },
       validateIssueExtensions: () => true, getIssueValidity: () => ({}), issueValidityRequest: () => ({}),
       resolveIssueSubject: () => 'CN=Fixture', buildIssueExtensionsPayload: () => undefined,
@@ -252,9 +263,29 @@ test('USB and file issuance carry the selected signing key size and keep CSR and
         keys.push(args);
         if (scenario.denied) throw new Error('设备不支持该长度');
         return { pem: scenario.empty ? '' : 'mock-device-csr' };
-      } }),
+      }, importKeyPair: async (...args: any[]) => {
+        imports.push(['key', ...args]);
+        return !scenario.importDenied;
+      },
+        importCertificate: async (...args: any[]) => {
+          imports.push(['certificate', ...args]);
+          if (scenario.certImportDenied) throw new Error('设备拒绝写入证书');
+          return true;
+        } }),
       ElMessage: { error: (message: string) => errors.push(message) },
-      issueRaCert: async (_type: string, _id: number, request: unknown) => { calls.push(request); throw stop; }
+      issueRaCert: async (_type: string, _id: number, request: unknown) => {
+        calls.push(request);
+        if (scenario.sm2Kmc && scenario.source === 'usb_key') {
+          if (scenario.caDenied) throw stop;
+          if (scenario.unknownResult) return { data: { cert: 'incomplete-response' } };
+          return { data: { certId: 1, cert: 'sm2-cert', encryptionPrivateKey: 'skf-blob' } };
+        }
+        throw stop;
+      },
+      kmcIssuedCertificate: () => ({ id: 1 }),
+      issueResultType: {}, renewalRaDownloadStatus: {}, kmcResult: {}, issueResult: {},
+      isCertReissue: { value: false }, proxy: undefined, issueOpen, issueResultOpen,
+      getList: async () => { refreshes++; if (scenario.refreshDenied) throw new Error('列表刷新失败'); }
     });
     submit();
     if (scenario.source === 'usb_key') {
@@ -263,13 +294,35 @@ test('USB and file issuance carry the selected signing key size and keep CSR and
         expect(calls).toEqual([]);
         expect(errors[0]).toMatch(/RSA 4096.*(设备不支持该长度|设备未返回 CSR)/);
       } else {
-        await expect(submission).rejects.toBe(stop);
+        if (scenario.caDenied || scenario.unknownResult) {
+          if (scenario.caDenied) await expect(submission).rejects.toBe(stop);
+          else await expect(submission).rejects.toThrow('未收到完整的签发结果');
+          expect(imports).toEqual([]);
+          expect(errors).toEqual([]);
+          expect(refreshes).toBe(0);
+          expect(issueOpen.value).toBe(true);
+        } else if (scenario.sm2Kmc) {
+          await submission;
+          expect(imports).toEqual([
+            ['key', 'GM3000', 'Device', 'App', 'Container', 'SM2', 'skf-blob', '', 'ECB', 'test'],
+            ...(scenario.importDenied ? [] : [['certificate', 'GM3000', 'Device', 'App', 'Container', false, 'sm2-cert', 'test']])
+          ]);
+          expect(refreshes).toBe(1);
+          expect(issueOpen.value).toBe(false);
+          if (scenario.importDenied || scenario.certImportDenied) {
+            expect(errors).toEqual([scenario.importDenied
+              ? '证书已签发，但写入USB Key失败：USB Key 未能导入 SM2 加密密钥对'
+              : '证书已签发，但写入USB Key失败：设备拒绝写入证书']);
+            expect(issueResultOpen.value).toBe(false);
+          } else expect(issueResultOpen.value).toBe(true);
+        } else await expect(submission).rejects.toBe(stop);
         expect(calls[0].csr).toBe('mock-device-csr');
       }
       expect(keys[0].slice(4, 6)).toEqual([scenario.algorithm, scenario.size]);
     } else {
       await expect(submission).rejects.toBe(stop);
       expect(keys).toEqual([]);
+      if (scenario.sm2Kmc) expect(calls[0].csr).toBeUndefined();
     }
     if (!scenario.denied && !scenario.empty) {
       expect(calls[0].keyAlgorithm).toBe(scenario.algorithm);

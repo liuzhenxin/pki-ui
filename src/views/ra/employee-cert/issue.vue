@@ -441,44 +441,41 @@
           <div v-pre class="csr-variable-list">
             <span><code>${employeeName}</code> 姓名</span><span><code>${domainAccount}</code> 域账号</span>
             <span><code>${employeeNo}</code> 工号</span><span><code>${email}</code> 邮箱</span>
+            <span><code>${departmentName}</code> 科室</span>
           </div>
         </div>
 
         <div class="section-subtitle">扩展信息</div>
-        <div v-if="csrSanModes.length" class="issue-extension-item">
-          <div class="issue-extension-title">
-            主题备用名称
-            <el-tag :type="csrSanRequired ? 'danger' : 'info'" effect="plain" size="small">{{ csrSanRequired ? '必填' : '可选' }}</el-tag>
-          </div>
-          <div v-for="(field, index) in csrRuleDraft.san" :key="index" class="san-row">
-            <el-select v-model="field.type" placeholder="名称类型" class="san-type-select">
-              <el-option v-for="mode in csrSanModes" :key="mode" :label="getSanModeLabel(mode)" :value="mode" />
-            </el-select>
-            <el-input v-model="field.value" placeholder="请输入固定值或员工变量" aria-label="备用名称值" />
-            <el-button icon="Delete" circle aria-label="移除备用名称" @click="csrRuleDraft.san.splice(index, 1)" />
-          </div>
-          <el-button type="primary" link icon="Plus" @click="csrRuleDraft.san.push({ type: csrSanModes[0], value: '' })">添加备用名称</el-button>
-        </div>
-        <div v-for="extension in csrOtherExtensions" :key="extension.key" class="issue-extension-item">
+        <div v-for="extension in csrDisplayExtensions" :key="extension.key" class="issue-extension-item">
           <div class="issue-extension-title">
             {{ extension.label }}
-            <el-tag :type="extension.editable && extension.required ? 'danger' : 'info'" effect="plain" size="small">
-              {{ extension.editable ? (extension.required ? '必填' : '可选') : 'CA 模板控制' }}
+            <el-tag :type="extension.required ? 'danger' : 'info'" effect="plain" size="small">
+              {{ extension.required ? '必填' : '可选' }}
             </el-tag>
           </div>
+          <template v-if="extension.san">
+            <div v-for="(field, index) in csrRuleDraft.san" :key="index" class="san-row">
+              <el-select v-model="field.type" placeholder="名称类型" class="san-type-select">
+                <el-option v-for="mode in csrSanModes" :key="mode" :label="getSanModeLabel(mode)" :value="mode" />
+              </el-select>
+              <el-input v-model="field.value" placeholder="请输入固定值或员工变量" aria-label="备用名称值" />
+              <el-button icon="Delete" circle aria-label="移除备用名称" @click="csrRuleDraft.san.splice(index, 1)" />
+            </div>
+            <el-button type="primary" link icon="Plus" @click="csrRuleDraft.san.push({ type: csrSanModes[0], value: '' })">添加备用名称</el-button>
+          </template>
           <el-checkbox-group
-            v-if="extension.usage && extension.options.length"
+            v-else-if="extension.usage && extension.options.length"
             :model-value="extension.selected" class="key-usage-checkbox-group"
-            :disabled="!extension.editable" @change="(values) => changeCsrUsages(extension.key, values)"
+            @change="(values) => changeCsrUsages(extension.key, values)"
           >
             <el-checkbox v-for="option in extension.options" :key="option.value" :value="option.value" :disabled="extension.requiredUsages.includes(option.value)">
               {{ option.label }}{{ extension.requiredUsages.includes(option.value) ? '（模板必选）' : '' }}
             </el-checkbox>
           </el-checkbox-group>
           <div v-if="extension.unmapped.length" class="csr-template-name">原规则值 {{ extension.unmapped.join('、') }}</div>
-          <el-input v-if="!extension.usage && extension.editable" v-model="csrExtensionValues[extension.key]" type="textarea" :rows="3" placeholder="请输入固定值、员工变量或模板要求的 JSON" />
+          <el-input v-if="!extension.san && !extension.usage" v-model="csrExtensionValues[extension.key]" type="textarea" :rows="3" placeholder="请输入固定值、员工变量或模板要求的 JSON" />
         </div>
-        <el-empty v-if="!csrSanModes.length && !csrOtherExtensions.length" description="无扩展信息" :image-size="64" />
+        <el-empty v-if="!csrDisplayExtensions.length" description="无扩展信息" :image-size="64" />
       </el-form>
       <template #footer>
         <el-button :disabled="savingProfilePolicy" @click="csrRuleOpen = false">取消</el-button>
@@ -579,7 +576,7 @@
 import '../components/cert-issue-fields.css';
 import CertSubject, { typeMapping, type SubjectItem } from '@/components/CertSubject/index.vue';
 import { resolveTemplateUsages } from '@/utils/raCertUsage';
-import { keyUsageOptions, extendedKeyUsageOptions, getExtensionTypeMeta, normalizeExtensionKey, getExtensionLabel, normalizeKeyUsageValues, normalizeExtendedKeyUsageValues, getSanModeLabel } from '@/utils/raIssueExtensions';
+import { keyUsageOptions, extendedKeyUsageOptions, normalizeExtensionKey, getExtensionLabel, normalizeKeyUsageValues, normalizeExtendedKeyUsageValues, getSanModeLabel, isRequestExtension } from '@/utils/raIssueExtensions';
 import { buildIssueSubjectItems, findInvalidSubjectOccurrence } from '@/utils/raIssueSubject';
 import { formatCertificateSubjectColumn } from '@/utils/raCertificateSubject';
 import CertRowAction from '../components/CertRowAction.vue';
@@ -1164,29 +1161,26 @@ function isSan(type: CsrType) {
 }
 
 const csrExtensions = computed(() => csrRuleProfile.value?.csrTemplate?.extensions ?? []);
-const csrRequestExtensions = computed(() => csrExtensions.value.filter(({ inRequest }) => ['required', 'optional'].includes(inRequest ?? '')));
+const csrRequestExtensions = computed(() => csrExtensions.value.filter(isRequestExtension));
 const csrSan = computed(() => csrRequestExtensions.value.find(({ type }) => isSan(type)));
 const csrSanModes = computed(() => csrSan.value?.subjectAltName?.modes ?? []);
-const csrSanRequired = computed(() => csrSan.value?.inRequest === 'required');
-
-const csrOtherExtensions = computed(() => csrExtensions.value
-  .filter((ext) => (!isSan(ext.type) || !csrSanModes.value.length) && (ext.required || csrRequestExtensions.value.includes(ext)
-    || ['keyusage', 'extendedkeyusage', '2.5.29.15', '2.5.29.37'].includes(normalizeExtensionKey(attributeKey(ext.type)))))
+const csrDisplayExtensions = computed(() => csrRequestExtensions.value
+  .filter((ext) => !isSan(ext.type) || csrSanModes.value.length > 0)
   .map((ext) => {
     const key = attributeKey(ext.type);
     const kind = normalizeExtensionKey(key);
+    const san = isSan(ext.type);
     const isKeyUsage = ['keyusage', '2.5.29.15'].includes(kind);
     const isExtended = ['extendedkeyusage', '2.5.29.37'].includes(kind);
     const usage = isKeyUsage || isExtended;
-    const editable = csrRequestExtensions.value.includes(ext) && !isSan(ext.type);
     const normalize = isKeyUsage ? normalizeKeyUsageValues : normalizeExtendedKeyUsageValues;
     const rule = resolveTemplateUsages((isKeyUsage ? ext.keyUsage : ext.extendedKeyUsage) ?? ext, normalize);
     const entries = csrExtensionValues.value[key]?.split(',').map((value) => value.trim()).filter(Boolean) ?? [];
     const choices = (isKeyUsage ? keyUsageOptions : extendedKeyUsageOptions).filter(({ value }) => rule.allowedUsages.includes(value));
     const mapped = normalize(entries);
     return {
-      key, editable, usage, required: ext.inRequest === 'required',
-      label: isKeyUsage ? '密钥用法' : isExtended ? '增强密钥用法' : isSan(ext.type) ? '主题备用名称' : getExtensionLabel(ext),
+      key, san, usage, required: ext.inRequest === 'required',
+      label: isKeyUsage ? '密钥用法' : isExtended ? '增强密钥用法' : getExtensionLabel(san ? { type: 'SubjectAlternativeName' } : ext),
       options: choices,
       selected: [...new Set([...rule.requiredUsages, ...mapped])],
       requiredUsages: rule.requiredUsages,
@@ -1195,8 +1189,8 @@ const csrOtherExtensions = computed(() => csrExtensions.value
   }));
 
 function changeCsrUsages(key: string, values: unknown) {
-  const extension = csrOtherExtensions.value.find((item) => item.key === key);
-  if (extension?.editable && Array.isArray(values)) {
+  const extension = csrDisplayExtensions.value.find((item) => item.key === key);
+  if (extension?.usage && Array.isArray(values)) {
     csrExtensionValues.value[key] = [...values, ...extension.unmapped].join(',');
   }
 }
@@ -1246,8 +1240,8 @@ async function saveCsrRule() {
   const extensions = Object.entries(csrExtensionValues.value)
     .filter(([, value]) => value.trim())
     .map(([key, value]) => ({ key, value }));
-  for (const extension of csrOtherExtensions.value) {
-    if (extension.editable && extension.required && !csrExtensionValues.value[extension.key]?.trim()) {
+  for (const extension of csrDisplayExtensions.value) {
+    if (!extension.san && extension.required && !csrExtensionValues.value[extension.key]?.trim()) {
       if (!extension.requiredUsages.length) {
         ElMessage.warning(`请填写${extension.label}`);
         return;

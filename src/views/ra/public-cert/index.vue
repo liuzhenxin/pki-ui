@@ -269,10 +269,16 @@
 
     <el-drawer v-model="detailOpen" title="录入证书详情" size="680px" append-to-body>
       <template #header="{ titleId, titleClass }">
-        <span :id="titleId" :class="titleClass">录入证书详情</span>
-        <div v-if="detail.cert && canAudit(detail.cert)" class="detail-review-actions">
-          <CertRowAction label="审核通过" icon="Check" type="success" :disabled="loading || auditing" @click="batchAudit(true, [detail.cert])" />
-          <CertRowAction label="审核驳回" icon="Close" type="danger" :disabled="loading || auditing" @click="batchAudit(false, [detail.cert])" />
+        <div class="detail-review-header">
+          <span :id="titleId" :class="titleClass">录入证书详情</span>
+          <div v-if="detail.cert && canAudit(detail.cert)" class="detail-review-actions">
+            <el-button link type="success" :icon="Check" class="detail-review-button" :disabled="loading || auditing" @click="batchAudit(true, [detail.cert])">
+              通过
+            </el-button>
+            <el-button link type="danger" :icon="Close" class="detail-review-button" :disabled="loading || auditing" @click="batchAudit(false, [detail.cert])">
+              驳回
+            </el-button>
+          </div>
         </div>
       </template>
       <el-descriptions :column="1" border>
@@ -553,6 +559,7 @@ import FileSaver from 'file-saver';
 import auth from '@/plugins/auth';
 import { isFawvwEmployeeSourceActive } from '@/utils/fawvwEmployeeStatus';
 import { ElMessage, ElMessageBox, FormInstance, FormRules, type UploadUserFile } from 'element-plus';
+import { Check, Close } from '@element-plus/icons-vue';
 import UsageTable from './UsageTable.vue';
 import { useUserStore } from '@/store/modules/user';
 import { publicCertDomainRequired, publicCertUsageError, publicCertEditValues, selectCertificateMaintainer } from '@/utils/publicCertForm';
@@ -1270,10 +1277,38 @@ useRaListRefreshOnReturn(loadList);
 </script>
 
 <style scoped lang="scss">
+.detail-review-header {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+
+  > .el-drawer__title {
+    flex: 0 1 auto;
+  }
+}
+
 .detail-review-actions {
   display: flex;
-  gap: 8px;
   align-items: center;
+  gap: 14px;
+  // Keep the drawer title and close icon in control of the header height.
+  height: 1em;
+
+  .detail-review-button {
+    height: 24px;
+    margin: 0;
+    padding: 0;
+    font-size: 13px;
+
+    :deep(.el-icon) {
+      font-size: 14px;
+    }
+
+    &:hover:not(.is-disabled) {
+      color: var(--el-button-text-color);
+      color: color-mix(in srgb, var(--el-button-text-color), var(--el-color-black) 18%);
+    }
+  }
 }
 .public-cert-page {
   .query-card {

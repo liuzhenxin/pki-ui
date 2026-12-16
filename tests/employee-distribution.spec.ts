@@ -14,7 +14,11 @@ test.use({ channel: process.env.PLAYWRIGHT_CHANNEL });
 
 const submittedBatchNo = '11111111-1111-4111-8111-111111111111';
 const mixedBatchNo = '22222222-2222-4222-8222-222222222222';
-const boundScheme = { id: 'bound', profileId: '7', enabled: true, email: { type: 'MIXED' } };
+const boundScheme = {
+  id: 'bound', profileId: '7', enabled: true,
+  email: { type: 'MIXED', title: 'Mail', body: 'Certificate' },
+  dingtalk: { type: 'markdown', title: 'Ding', body: 'Certificate' }
+};
 
 test('distribution template editor keeps DingTalk visible with TEXT and shows linkage only for two enabled channels', async ({ page }) => {
   const source = readFileSync(new URL('../src/views/ra/employee-cert/index.vue', import.meta.url), 'utf8');
@@ -34,8 +38,19 @@ test('distribution template editor keeps DingTalk visible with TEXT and shows li
     Vue.createApp({
       __scopeId: 'data-v-scheme-controls',
       template: ${JSON.stringify(template)},
+      components: { DistributionModeHelp: { template: '<button aria-label="通知联动说明">?</button>' },
+        DistributionTemplateVariables: { template: '<span>证书密码</span>' } },
+      methods: {
+        completeSchemeTemplate: content => !!(content.title && content.body),
+        toggleSchemeTemplate(channel) {
+          const form = this.schemeForm;
+          const removing = !!form[channel].type;
+          form[channel] = { type: removing ? '' : channel === 'email' ? 'MIXED' : 'markdown', title: '', body: '' };
+          if (removing) form[channel + 'Enabled'] = false;
+        }
+      },
       data: () => ({ schemeForm: { name: '邮件证书', profileId: '7', emailEnabled: true, dingtalkEnabled: true,
-        linked: true, email: { type: 'TEXT' }, dingtalk: { type: 'text', title: '原钉钉标题' } },
+        linked: true, email: { type: 'TEXT', title: '原邮件标题', body: '正文' }, dingtalk: { type: 'text', title: '原钉钉标题', body: '正文' } },
         availableDistributionProfiles: [], schemeNewFiles: [], certificateScheme: true, mixedScheme: false })
     }).use(ElementPlus).mount('#app');
   ` });
@@ -55,6 +70,39 @@ test('distribution template editor keeps DingTalk visible with TEXT and shows li
   await switchControls.nth(1).click();
   await expect(switches).toHaveCount(3);
   await expect(page.getByText('钉钉标题', { exact: true }).locator('..').getByRole('textbox')).toHaveValue('原钉钉标题');
+  await expect(page.getByRole('button', { name: '通知联动说明' })).toBeVisible();
+  await page.getByRole('button', { name: '删除', exact: true }).first().click();
+  await expect(page.getByText('证书包名称', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '通知联动说明' })).toHaveCount(0);
+  await page.getByRole('button', { name: '添加模板' }).click();
+  await expect(page.getByText('证书包名称', { exact: true })).toBeVisible();
+  await expect(switches.first()).toBeDisabled();
+});
+
+test('distribution help responds to hover and click', async ({ page }) => {
+  const source = readFileSync(new URL('../src/views/ra/employee-cert/DistributionModeHelp.vue', import.meta.url), 'utf8');
+  const template = parse(source).descriptor.template!.content;
+  const modules = new URL('../node_modules/', import.meta.url);
+  await page.setContent('<div id="app"></div>');
+  await page.addStyleTag({ path: fileURLToPath(new URL('element-plus/dist/index.css', modules)) });
+  for (const path of ['vue/dist/vue.global.prod.js', 'element-plus/dist/index.full.min.js']) {
+    await page.addScriptTag({ path: fileURLToPath(new URL(path, modules)) });
+  }
+  await page.addScriptTag({ content: `
+    Vue.createApp({
+      template: ${JSON.stringify(template)},
+      components: { QuestionFilled: { template: '<span>?</span>' } },
+      data: () => ({ text: '通知联动说明内容' })
+    }).use(ElementPlus).mount('#app');
+  ` });
+  const button = page.getByRole('button', { name: '通知联动说明' });
+  const tooltip = page.getByRole('tooltip').filter({ hasText: '通知联动说明内容' });
+  await button.hover();
+  await expect(tooltip).toBeVisible();
+  await page.mouse.move(300, 300);
+  await expect(tooltip).toBeHidden();
+  await button.dispatchEvent('click', { button: 0 });
+  await expect(tooltip).toBeVisible();
 });
 
 test('distribution summary keeps its label width with long recipient data', async ({ page }) => {
@@ -997,18 +1045,89 @@ test('ledger matches enabled distribution channels by effective profile and bloc
   page.selectedRows.value = [row];
   expect(page.batchDistributionHint.value).toBe('未配置可用的分发模板');
   await page.loadDistributionSchemes();
-  expect(page.distributionAvailability(row).label).toBe('邮件+钉钉分发（先邮件后钉钉）');
-  const configured = { ...boundScheme, certificateDistribution: true, email: { type: 'TEXT' } };
+  expect(page.distributionAvailability(row).label).toBe('证书分发');
+  const configured = { ...boundScheme, certificateDistribution: true, email: { ...boundScheme.email, type: 'TEXT' } };
   for (const [emailEnabled, dingtalkEnabled, linked, label] of [
-    [true, false, true, '邮件分发'],
-    [false, true, true, '钉钉分发'],
-    [true, true, false, '邮件+钉钉分发（独立发送）'],
+    [true, false, true, '证书分发'],
+    [false, true, true, '证书分发'],
+    [true, true, false, '证书分发'],
     [false, false, false, '未启用分发渠道']
   ] as const) {
     page.distributionSchemes.value = [{ ...configured, emailEnabled, dingtalkEnabled, linked }];
     expect(page.distributionAvailability(row).label).toBe(label);
     expect(page.batchDistributionHint.value).toBe(emailEnabled || dingtalkEnabled ? '' : '未启用分发渠道');
   }
+  stop();
+});
+
+test('distribution template edits preserve enabled channels until explicitly changed', async () => {
+  const calls: unknown[] = [];
+  const { page, messages, stop } = harness({
+    saveEmployeeDistributionScheme: async (scheme: object) => calls.push(scheme)
+  });
+  page.editScheme({ ...boundScheme, linked: true });
+  const form = page.schemeForm.value;
+  form.email.title = '';
+  form.dingtalk.body = '';
+  await vue.nextTick();
+  expect(form).toMatchObject({ emailEnabled: true, dingtalkEnabled: true, linked: true });
+  await page.saveScheme();
+  expect(messages.at(-1)?.text).toContain('邮件模板');
+  expect(calls).toHaveLength(0);
+  form.email.title = 'Updated mail';
+  await page.saveScheme();
+  expect(messages.at(-1)?.text).toContain('钉钉模板');
+  expect(calls).toHaveLength(0);
+  form.dingtalk.body = 'Updated DingTalk';
+  await page.saveScheme();
+  expect(calls).toEqual([expect.objectContaining({ emailEnabled: true, dingtalkEnabled: true, linked: true })]);
+  stop();
+});
+
+test('opening an existing distribution scheme preserves stored channel settings', async () => {
+  const calls: unknown[] = [];
+  const { page, messages, stop } = harness({
+    listEmployeeCertTemplates: async () => ({ data: [] }),
+    saveEmployeeDistributionScheme: async (scheme: object) => calls.push(scheme)
+  });
+  const enabled = { ...boundScheme, emailEnabled: true, dingtalkEnabled: true, linked: false };
+  for (const [channel, label] of [['email', '邮件模板'], ['dingtalk', '钉钉模板']] as const) {
+    page.editScheme({ ...enabled, [channel]: { ...enabled[channel], body: '' } });
+    page.schemeForm.value.name = 'Renamed scheme';
+    expect(page.schemeForm.value).toMatchObject({ emailEnabled: true, dingtalkEnabled: true, linked: false });
+    await page.saveScheme();
+    expect(messages.at(-1)?.text).toContain(label);
+    expect(calls).toHaveLength(0);
+  }
+
+  page.editScheme({ ...enabled, dingtalkEnabled: false });
+  page.schemeForm.value.name = 'Renamed scheme';
+  await page.saveScheme();
+  expect(calls).toEqual([expect.objectContaining({
+    name: 'Renamed scheme', emailEnabled: true, dingtalkEnabled: false, linked: false
+  })]);
+
+  page.editScheme(boundScheme);
+  expect(page.schemeForm.value).toMatchObject({ emailEnabled: true, dingtalkEnabled: true, linked: true });
+  page.bindGeneralScheme();
+  expect(page.schemeForm.value).toMatchObject({ emailEnabled: false, dingtalkEnabled: false, linked: true });
+  stop();
+});
+
+test('distribution templates can be added and removed independently', () => {
+  const { page, stop } = harness();
+  page.editScheme();
+  expect(page.schemeForm.value).toMatchObject({ emailEnabled: false, dingtalkEnabled: false, email: { type: '' }, dingtalk: { type: '' } });
+  page.toggleSchemeTemplate('dingtalk');
+  expect(page.schemeForm.value.dingtalk.type).toBe('markdown');
+  page.toggleSchemeTemplate('email');
+  expect(page.schemeForm.value.email.type).toBe('MIXED');
+  Object.assign(page.schemeForm.value, { emailEnabled: true, packageName: 'demo.zip', attachmentNames: ['guide.pdf'] });
+  page.toggleSchemeTemplate('email');
+  expect(page.schemeForm.value).toMatchObject({ emailEnabled: false, packageName: '', attachmentNames: [], email: { type: '' }, dingtalk: { type: 'markdown' } });
+  page.editScheme({ ...boundScheme, emailEnabled: false });
+  expect(page.schemeForm.value.email).toEqual(boundScheme.email);
+  expect(page.schemeForm.value.emailEnabled).toBe(false);
   stop();
 });
 
@@ -1579,7 +1698,7 @@ test('employee CSR rule edits template attributes before admission and restores 
       await expect(add).toBeVisible();
     }
     const commonName = '${employeeName}-${domainAccount}';
-    const orgUnit = 'FAW-${employeeNo}-${email}';
+    const orgUnit = 'FAW-${employeeNo}-${email}-${departmentName}';
     for (const field of page.csrSubjectItems.value) {
       field.value = field.type === 'commonName' ? commonName : field.type === 'organizationalUnit' ? orgUnit : '固定值';
     }
@@ -1600,6 +1719,50 @@ test('employee CSR rule edits template attributes before admission and restores 
     expect(page.csrSubjectItems.value.filter((field) => field.value).map(({ originalType, value }) => ({ type: originalType, value })))
       .toEqual(expect.arrayContaining((stored as { subject: unknown[] }).subject));
   }
+});
+
+test('employee CSR rules show only request extensions and keep hidden values when saving', async () => {
+  let submitted: unknown;
+  const page = issueHarness({
+    saveEmployeeEmailCertProfilePolicy: async (command: { csrRule: unknown }) => {
+      submitted = command.csrRule;
+      return { data: { ...profile, csrRule: submitted } };
+    }
+  }, undefined, ['ra:employee-cert:template']);
+  const profile = {
+    rootId: '1',
+    profileId: '2',
+    csrTemplate: {
+      subject: [{ type: 'commonName' }],
+      extensions: [
+        { type: 'SubjectKeyIdentifier', required: true },
+        { type: 'KeyUsage', inRequest: 'optional', keyUsage: { required: ['keyEncipherment'] } },
+        { type: { oid: '1.3.6.1.5.5.7.1.1', description: 'AuthorityInfoAccess' }, required: true },
+        { type: { oid: '2.5.29.17' }, inRequest: 'optional', subjectAltName: { modes: ['rfc822Name'] } },
+        { type: 'AuthorityKeyIdentifier', required: true },
+        { type: 'ExtendedKeyUsage', inRequest: 'optional', extendedKeyUsage: { optional: ['emailProtection'] } },
+        { type: 'BasicConstraints', required: true },
+        { type: 'CertificatePolicies', inRequest: 'optional' }
+      ]
+    },
+    csrRule: {
+      subject: [{ type: 'commonName', value: '${employeeName}' }],
+      san: [],
+      extensions: [{ key: 'BasicConstraints', value: '{"ca":false}' }]
+    }
+  };
+  page.openCsrRule(profile);
+  expect(page.csrDisplayExtensions.value.map(({ key }) => key))
+    .toEqual(['KeyUsage', '2.5.29.17', 'ExtendedKeyUsage', 'CertificatePolicies']);
+  expect(page.csrDisplayExtensions.value[1].label).toBe('主体备用名称');
+  page.changeCsrUsages('ExtendedKeyUsage', ['emailProtection']);
+  await page.saveCsrRule();
+  expect(submitted).toMatchObject({
+    extensions: [
+      { key: 'BasicConstraints', value: '{"ca":false}' },
+      { key: 'ExtendedKeyUsage', value: 'emailProtection' }
+    ]
+  });
 });
 
 test('employee issuance defaults follow CA authorization and fill the request', async () => {
@@ -1771,6 +1934,7 @@ test('distribution sends only after the final confirmation and ignores double cl
         return { data: { batchNo: 'batch-1' } };
       }
     };
+    if (name === './DistributionModeHelp.vue') return {};
     throw new Error(name);
   }, module, module.exports);
   const dialog = module.exports.default.setup({}, { expose: () => {}, emit: () => {} });
@@ -1778,6 +1942,16 @@ test('distribution sends only after the final confirmation and ignores double cl
   await dialog.open(selection, '2 employees');
   expect(dialog.schemeId.value).toBe(general.id);
   expect(dialog.messageType.value).toBe('MIXED');
+  expect(dialog.dualChannelHelp.value).toContain('已开启通知联动');
+  Object.assign(dialog.chosenScheme.value, { groups: [{ name: '独立方案', count: 1, email: true, dingtalk: true, linked: false }] });
+  expect(dialog.dualChannelHelp.value).toContain('当前为独立发送模式');
+  Object.assign(dialog.chosenScheme.value, { groups: [
+    { name: '联动方案', count: 1, email: true, dingtalk: true, linked: true },
+    { name: '旧方案', count: 1, email: false, dingtalk: true, retryOnly: true }
+  ] });
+  expect(dialog.dualChannelHelp.value).toContain('旧方案（1 张证书） 补发钉钉');
+  expect(dialog.dualChannelHelp.value).toContain('联动方案（1 张证书） 已开启通知联动');
+  Object.assign(dialog.chosenScheme.value, { groups: undefined });
   const cancelled = dialog.submit();
   expect(sent).toHaveLength(0);
   rejectConfirm!();
@@ -1794,6 +1968,7 @@ test('distribution sends only after the final confirmation and ignores double cl
   retrying = true;
   await dialog.open(selection, '2 employees');
   expect(dialog.retryOnly.value).toBe(true);
+  expect(dialog.dualChannelHelp.value).toBe('');
   expect(dialog.schemeId.value).toBe(general.id);
   dialog.attachments.value = [{ name: 'optional.txt', uid: 1, raw: { name: 'optional.txt', size: 7 } }];
   const retry = dialog.submit();

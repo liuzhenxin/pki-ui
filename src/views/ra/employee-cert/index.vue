@@ -470,12 +470,22 @@
         </el-form-item>
         <el-form-item label="启用">
           <div class="distribution-channel-switches">
-            <el-switch v-model="schemeForm.emailEnabled" active-text="邮件" />
-            <el-switch v-model="schemeForm.dingtalkEnabled" active-text="钉钉" />
-            <el-switch v-if="certificateScheme && schemeForm.emailEnabled && schemeForm.dingtalkEnabled" v-model="schemeForm.linked" active-text="邮件+钉钉" />
+            <el-switch v-model="schemeForm.emailEnabled" active-text="邮件" :disabled="certificateScheme && !schemeForm.emailEnabled && !completeSchemeTemplate(schemeForm.email, 'email')" />
+            <el-switch v-model="schemeForm.dingtalkEnabled" active-text="钉钉" :disabled="certificateScheme && !schemeForm.dingtalkEnabled && !completeSchemeTemplate(schemeForm.dingtalk, 'dingtalk')" />
+            <span v-if="certificateScheme && schemeForm.emailEnabled && schemeForm.dingtalkEnabled" class="linked-switch">
+              <el-switch v-model="schemeForm.linked" active-text="通知联动" />
+              <DistributionModeHelp text="开启后，先发送邮件，邮件发送成功后再发送对应人员的钉钉通知；若邮件发送失败，则不发送该人员的钉钉通知。关闭后，邮件与钉钉独立发送，互不影响。" />
+            </span>
           </div>
         </el-form-item>
+        <div class="template-section">
         <el-divider content-position="left">邮件模板</el-divider>
+        <div v-if="certificateScheme" class="template-section-action">
+          <el-button v-if="schemeForm.email.type" link type="danger" icon="Delete" @click="toggleSchemeTemplate('email')">删除</el-button>
+          <el-button v-else link type="primary" icon="Plus" @click="toggleSchemeTemplate('email')">添加模板</el-button>
+        </div>
+        </div>
+        <template v-if="!certificateScheme || schemeForm.email.type">
         <el-form-item label="消息类型">
           <el-select v-model="schemeForm.email.type" style="width: 215px">
             <el-option label="MIXED（HTML 和附件）" value="MIXED" />
@@ -498,20 +508,31 @@
           </ul>
         </el-form-item>
         <div class="template-help">
-          <p class="template-help-title">邮件正文可用变量</p>
+          <p class="template-help-title">邮件模板可用变量</p>
+          <DistributionTemplateVariables v-if="certificateScheme" />
+          <template v-else>
           <p>
             <code>${employeeName}</code> 姓名 · <code>${domainAccount}</code> 域账号 · <code>${email}</code> 员工邮箱 ·
             <code>${serialNumber}</code> 证书序列号 · <code>${departmentName}</code> 部门 · <code>${jobName}</code> 岗位 ·
             <code>${certTypeName}</code> 证书类型 · <code>${notBefore}</code> 生效时间 · <code>${notAfter}</code> 到期时间 ·
             <code>${currentDate}</code> 当天日期（yyyyMMdd，例如20261209）
           </p>
+          </template>
           <p class="template-help-example">
             示例：<code v-if="mixedScheme"
               >&lt;p&gt;您好，${employeeName}：&lt;br&gt;您的${certTypeName}已签发，序列号 ${serialNumber}，有效期至 ${notAfter}。&lt;/p&gt;</code
             ><code v-else>您好，${employeeName}。您的证书有效期至 ${notAfter}。</code>
           </p>
         </div>
-          <el-divider content-position="left">钉钉模板</el-divider>
+        </template>
+        <div class="template-section">
+        <el-divider content-position="left">钉钉模板</el-divider>
+        <div v-if="certificateScheme" class="template-section-action">
+          <el-button v-if="schemeForm.dingtalk.type" link type="danger" icon="Delete" @click="toggleSchemeTemplate('dingtalk')">删除</el-button>
+          <el-button v-else link type="primary" icon="Plus" @click="toggleSchemeTemplate('dingtalk')">添加模板</el-button>
+        </div>
+        </div>
+        <template v-if="!certificateScheme || schemeForm.dingtalk.type">
           <el-form-item label="消息类型">
             <el-select v-model="schemeForm.dingtalk.type" style="width: 215px">
               <el-option label="Markdown" value="markdown" />
@@ -522,11 +543,13 @@
           <el-form-item label="钉钉正文" :required="schemeForm.dingtalkEnabled"><el-input v-model="schemeForm.dingtalk.body" type="textarea" :rows="5" /></el-form-item>
           <div class="template-help">
             <p class="template-help-title">钉钉正文可用变量</p>
-            <p>与邮件相同，另可用 <code>${password}</code> 证书密码。</p>
+            <DistributionTemplateVariables v-if="certificateScheme" />
+            <p v-else>与邮件相同，另可用 <code>${password}</code> 证书密码。</p>
             <p class="template-help-example">
               示例：<code>${employeeName} 的${certTypeName}已签发。序列号：${serialNumber}；到期：${notAfter}；证书密码：${password}</code>
             </p>
           </div>
+        </template>
       </el-form>
       <template #footer>
         <el-button :disabled="schemeSaving" @click="schemeOpen = false">取消</el-button>
@@ -553,6 +576,8 @@ import { useUserStore } from '@/store/modules/user';
 import { getRaCert, type RaCertFilterOption } from '@/api/ra/cert';
 import EmployeeCertificateDownloadMenu from './EmployeeCertificateDownloadMenu.vue';
 import ChannelStatus from './ChannelStatus.vue';
+import DistributionModeHelp from './DistributionModeHelp.vue';
+import DistributionTemplateVariables from './DistributionTemplateVariables.vue';
 import DistributionDialog from './DistributionDialog.vue';
 import LegacyCertificates from './LegacyCertificates.vue';
 import {
@@ -681,14 +706,14 @@ const schemeNewFiles = ref<import('element-plus').UploadUserFile[]>([]);
 const blankScheme = (): EmployeeDistributionScheme => ({
   name: '',
   profileId: '',
-  enabled: true,
-  emailEnabled: true,
-  dingtalkEnabled: true,
+  enabled: false,
+  emailEnabled: false,
+  dingtalkEnabled: false,
   linked: true,
   certificateDistribution: true,
   isDefault: false,
-  email: { type: 'MIXED', title: '', body: '' },
-  dingtalk: { type: 'markdown', title: '', body: '' }
+  email: { type: '', title: '', body: '' },
+  dingtalk: { type: '', title: '', body: '' }
 });
 const schemeForm = ref<EmployeeDistributionScheme>(blankScheme());
 const mixedScheme = computed(() => schemeForm.value.email.type === 'MIXED');
@@ -717,11 +742,10 @@ const distributionByProfile = computed(() => {
 });
 function distributionAvailability(row: EmployeeCert) {
   const scheme = distributionByProfile.value.get(String(row.effectiveProfileId ?? 0));
-  const email = scheme?.emailEnabled ?? scheme?.enabled ?? false;
-  const ding = scheme?.dingtalkEnabled ?? scheme?.enabled ?? false;
+  const email = !!(scheme && (scheme.emailEnabled ?? scheme.enabled) && completeSchemeTemplate(scheme.email, 'email'));
+  const ding = !!(scheme && (scheme.dingtalkEnabled ?? scheme.enabled) && completeSchemeTemplate(scheme.dingtalk, 'dingtalk'));
   const blocked = !scheme ? '未配置可用的分发模板' : !email && !ding ? '未启用分发渠道' : '';
-  const label = blocked || (email && ding ? (scheme?.linked === false ? '邮件+钉钉分发（独立发送）' : '邮件+钉钉分发（先邮件后钉钉）')
-    : email ? '邮件分发' : '钉钉分发');
+  const label = blocked || '证书分发';
   return { email, ding, blocked, label };
 }
 const batchDistributionHint = computed(() => differentProfiles.value ? sameProfileHint
@@ -1374,6 +1398,29 @@ async function openTemplates() {
   }
 }
 
+function completeSchemeTemplate(content: EmployeeDistributionScheme['email' | 'dingtalk'] | undefined, channel: 'email' | 'dingtalk') {
+  const types: string[] = channel === 'email' ? ['MIXED', 'TEXT'] : ['markdown', 'text'];
+  return !!(content && types.includes(content.type) && content.title?.trim() && content.body?.trim());
+}
+
+function toggleSchemeTemplate(channel: 'email' | 'dingtalk') {
+  const scheme = schemeForm.value;
+  if (channel === 'email') {
+    const removing = !!scheme.email.type;
+    scheme.email = { type: removing ? '' : 'MIXED', title: '', body: '' };
+    if (removing) {
+      scheme.emailEnabled = false;
+      scheme.packageName = '';
+      scheme.attachmentNames = [];
+      schemeNewFiles.value = [];
+    }
+  } else {
+    const removing = !!scheme.dingtalk.type;
+    scheme.dingtalk = { type: removing ? '' : 'markdown', title: '', body: '' };
+    if (removing) scheme.dingtalkEnabled = false;
+  }
+}
+
 function editScheme(row?: EmployeeDistributionScheme) {
   const initial = blankScheme();
   schemeForm.value = row
@@ -1386,8 +1433,8 @@ function editScheme(row?: EmployeeDistributionScheme) {
         dingtalkEnabled: row.dingtalkEnabled ?? (row.enabled && isCertificateScheme(row)),
         linked: row.linked ?? true,
         attachmentNames: [...(row.attachmentNames || [])],
-        email: { ...row.email },
-        dingtalk: { ...row.dingtalk, type: row.dingtalk?.type || initial.dingtalk.type }
+        email: { ...initial.email, ...row.email, type: row.email?.type || (isCertificateScheme(row) ? '' : 'TEXT') },
+        dingtalk: { ...initial.dingtalk, ...row.dingtalk, type: row.dingtalk?.type || (isCertificateScheme(row) ? '' : 'markdown') }
       }
     : initial;
   schemeNewFiles.value = [];
@@ -1396,11 +1443,17 @@ function editScheme(row?: EmployeeDistributionScheme) {
 
 function bindGeneralScheme() {
   const initial = blankScheme();
+  const email: EmployeeDistributionScheme['email'] = {
+    type: generalEmail.value?.messageType === 'TEXT' ? 'TEXT' : 'MIXED',
+    title: generalEmail.value?.title || '', body: generalEmail.value?.content || ''
+  };
+  const dingtalk: EmployeeDistributionScheme['dingtalk'] = {
+    type: 'markdown', title: generalDing.value?.title || '', body: generalDing.value?.content || ''
+  };
   editScheme({
-    ...initial, id: 'GENERAL', name: '证书分发模板',
-    email: { ...initial.email, type: generalEmail.value?.messageType === 'TEXT' ? 'TEXT' : 'MIXED',
-      title: generalEmail.value?.title || '', body: generalEmail.value?.content || '' },
-    dingtalk: { ...initial.dingtalk, title: generalDing.value?.title || '', body: generalDing.value?.content || '' }
+    ...initial, id: 'GENERAL', name: '证书分发模板', email, dingtalk,
+    emailEnabled: completeSchemeTemplate(email, 'email'),
+    dingtalkEnabled: completeSchemeTemplate(dingtalk, 'dingtalk')
   });
 }
 
@@ -1413,7 +1466,15 @@ async function saveScheme() {
       return;
     }
     const files = certificateScheme.value ? schemeNewFiles.value.flatMap(file => file.raw ? [file.raw] : []) : [];
-    const { emailEnabled, dingtalkEnabled } = schemeForm.value;
+    const { emailEnabled, dingtalkEnabled, email, dingtalk } = schemeForm.value;
+    if (certificateScheme.value && emailEnabled && !completeSchemeTemplate(email, 'email')) {
+      ElMessage.warning('请填写邮件模板的标题和正文，或关闭邮件渠道');
+      return;
+    }
+    if (certificateScheme.value && dingtalkEnabled && !completeSchemeTemplate(dingtalk, 'dingtalk')) {
+      ElMessage.warning('请填写钉钉模板的标题和正文，或关闭钉钉渠道');
+      return;
+    }
     await saveEmployeeDistributionScheme(certificateScheme.value
       ? { ...schemeForm.value, enabled: !!(emailEnabled || dingtalkEnabled) }
       : { ...schemeForm.value, enabled: !!emailEnabled, emailEnabled: undefined, dingtalkEnabled: undefined, linked: undefined }, files);
@@ -1514,6 +1575,33 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.template-section {
+  position: relative;
+  display: flow-root;
+}
+
+.template-section-action {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  padding-left: 8px;
+  background: var(--el-bg-color);
+}
+
+.template-section-action :deep(.el-button) {
+  font-size: 13px;
+}
+
+.template-section-action :deep(.el-icon) {
+  font-size: 14px;
+}
+
+.linked-switch {
+  display: inline-flex;
+  align-items: center;
+}
+
 .distribution-channel-switches {
   display: flex;
   align-items: center;

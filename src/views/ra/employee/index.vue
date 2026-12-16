@@ -32,7 +32,7 @@
           <template #header>
             <div class="panel-header">
               <span>组织科室</span>
-              <el-tag size="small" type="info" effect="plain">{{ summary.departments || 0 }}</el-tag>
+              <el-tag size="small" type="info" effect="plain">{{ organizationCount }}</el-tag>
             </div>
           </template>
           <el-input v-model="orgKeyword" placeholder="搜索科室或组织路径" aria-label="搜索组织科室" prefix-icon="Search" clearable />
@@ -471,8 +471,11 @@
         </el-form-item>
         <template v-if="syncConfig.sourceMode === 'API'">
           <el-divider content-position="left">大众员工接口</el-divider>
-          <el-form-item label="接口地址">
-            <el-input v-model="syncConfig.apiBaseUrl" placeholder="https://api.faw-vw.com" />
+          <el-form-item label="员工信息 API">
+            <el-input v-model.trim="syncConfig.apiEmployeeUrl" placeholder="完整员工接口地址，留空使用默认地址" />
+          </el-form-item>
+          <el-form-item label="组织信息 API">
+            <el-input v-model.trim="syncConfig.apiOrganizationUrl" placeholder="完整组织接口地址，留空使用默认地址" />
           </el-form-item>
           <el-form-item label="APP_KEY">
             <el-input v-model="syncConfig.apiAppKey" autocomplete="off" />
@@ -1033,6 +1036,21 @@ const orgIndex = computed(() => {
   };
   visit(orgTreeData.value[0].children || []);
   return entries;
+});
+const organizationCount = computed(() => {
+  const mappedStatus = new Map<string, boolean>();
+  const collect = (nodes: FawvwOrgNode[]) => {
+    for (const node of nodes) {
+      if (node.systemDepartmentId) {
+        const id = String(node.systemDepartmentId);
+        mappedStatus.set(id, mappedStatus.get(id) === true || node.activeStatus === 'A');
+      }
+      if (node.children?.length) collect(node.children);
+    }
+  };
+  collect(onlineDepartments.value);
+  // The full display index already deduplicates by system ID and excludes the virtual root.
+  return Array.from(orgIndex.value.keys()).filter(id => id !== EMPLOYEE_OTHER_ID && mappedStatus.get(id) !== false).length;
 });
 const orgSearchTerm = computed(() => orgKeyword.value.trim().toLowerCase());
 const orgMatches = computed(() => {

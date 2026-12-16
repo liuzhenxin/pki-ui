@@ -224,6 +224,31 @@ test('AD certificate lookup opens only for certificates and ignores a closed emp
   expect(infos).toHaveLength(1);
 });
 
+test('organization count includes active mapped and local departments only, within the visible tree', () => {
+  const { bindings } = pageHarness();
+  bindings.localDepartments.value = [
+    { id: '1', name: '总部', children: [
+      { id: '2', name: '本地部门' }, { id: '3', name: '有效同步科室' },
+      { id: '4', name: '停用科室' }, { id: '5', name: '其他' }
+    ] }
+  ];
+  bindings.onlineDepartments.value = [
+    { id: 'active', systemDepartmentId: '3', activeStatus: 'A', label: '有效同步科室' },
+    { id: 'duplicate', systemDepartmentId: '3', activeStatus: 'I', label: '历史映射' },
+    { id: 'inactive', systemDepartmentId: '4', activeStatus: 'I', label: '停用科室' },
+    { id: '__FAW_OTHER__', systemDepartmentId: '5', activeStatus: 'A', label: '其他' },
+    { id: 'out-of-scope', systemDepartmentId: '6', activeStatus: 'A', label: '未授权科室' },
+    { id: 'deleted-dept', systemDepartmentId: '7', activeStatus: 'A', label: '已删除的系统部门' }
+  ];
+  bindings.showEmployeeOther.value = true;
+  expect(bindings.orgIndex.value.has('4')).toBe(true);
+  expect(bindings.orgIndex.value.has('-1')).toBe(true);
+  expect(bindings.organizationCount.value).toBe(3); // 1 active synchronized, 2 local.
+  bindings.orgKeyword.value = '停用科室';
+  expect(bindings.orgMatches.value).toHaveLength(1);
+  expect(bindings.organizationCount.value).toBe(3);
+});
+
 function pageHarness(initial: any = { status: 'RUNNING', taskNo: 'EMP-test' }) {
   const source = readFileSync(new URL('../src/views/ra/employee/index.vue', import.meta.url), 'utf8');
   const { descriptor, errors } = parse(source);

@@ -30,6 +30,41 @@ test('certificate query, issue and ledger components compile', () => {
   }
 });
 
+test('certificate issue dialogs display the dual template group without replacing the actual profile', () => {
+  const source = readFileSync(new URL('../src/views/ra/issue/index.vue', import.meta.url), 'utf8');
+  const method = source.slice(source.indexOf('function issueWithDisplayProfile('), source.indexOf('async function handleDetail('));
+  const code = ts.transpileModule(method, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const displayIssue = new Function(`${code}\nreturn issueWithDisplayProfile;`)();
+  for (const usage of ['服务器', '客户端']) {
+    const actual = { businessType: 'cert_apply', profileId: '10', profileName: `TLS${usage}证书模板`, conf: '{"certMode":"dual"}' };
+    const group = `TLS${usage}双证书`;
+    expect(displayIssue({ ...actual, profileName: group }, actual)).toEqual({ ...actual, displayProfileName: group });
+    expect(displayIssue({ ...actual, profileName: group }, { ...actual, conf: '{"certMode":"single"}' }).displayProfileName).toBeUndefined();
+    expect(displayIssue({ ...actual, profileName: group }, { ...actual, conf: 'invalid' }).profileName).toBe(actual.profileName);
+  }
+});
+
+test('SM2 KMC new issuance offers USB Key and file without showing CSR', () => {
+  const source = readFileSync(new URL('../src/views/ra/issue/index.vue', import.meta.url), 'utf8');
+  expect(source).toContain('label="签发方式" prop="issueType"');
+  const flag = source.slice(source.indexOf('const isSm2KmcSingle ='), source.indexOf('const isRsaKmcEncryption ='));
+  const options = source.slice(source.indexOf('const issueTypeOptions ='), source.indexOf('const queryParams ='));
+  const resolve = new Function('application', 'rsa', `
+    const computed = get => ({ get value() { return get(); } });
+    const current = { value: application };
+    const isRsaKmcEncryption = { value: rsa };
+    const isPostQuantumUpdate = { value: false };
+    ${flag}
+    ${options}
+    return issueTypeOptions.value.map(option => option.value);
+  `);
+  const eligible = { businessType: 'cert_apply', generatedKeyOptions: { sm2KmcFileOnly: true } };
+  expect(resolve(eligible, false)).toEqual(['usb_key', 'file']);
+  expect(resolve({ businessType: 'cert_apply' }, true)).toEqual(['usb_key', 'file']);
+  expect(resolve({ businessType: 'cert_apply' }, false)).toEqual(['csr', 'usb_key', 'file']);
+  expect(resolve({ ...eligible, businessType: 'cert_update' }, false)).toEqual(['csr', 'usb_key', 'file']);
+});
+
 test('public certificate notification can be cancelled and is submitted at most once per confirmation', async () => {
   const source = readFileSync(new URL('../src/views/ra/public-cert/index.vue', import.meta.url), 'utf8');
   const method = source.slice(source.indexOf('async function sendNotice('), source.indexOf('async function setReminder('));

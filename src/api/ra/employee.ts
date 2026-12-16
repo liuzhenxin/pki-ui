@@ -203,7 +203,8 @@ export interface FawvwSyncConfig {
   intervalHours: number;
   pageSize: number;
   sourceMode: string;
-  apiBaseUrl?: string;
+  apiEmployeeUrl?: string;
+  apiOrganizationUrl?: string;
   apiAppKey?: string;
   apiSecretKey?: string;
   apiSecretConfigured?: boolean;

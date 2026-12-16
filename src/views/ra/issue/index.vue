@@ -45,9 +45,9 @@
         <template #default="{ row }">{{ row.userName || '-' }}</template>
       </el-table-column>
       <el-table-column label="所属部门" prop="deptName" min-width="140" show-overflow-tooltip />
+      <el-table-column label="证书模板" prop="profileName" min-width="150" show-overflow-tooltip />
       <el-table-column label="原证书序列号" prop="serialNumber" min-width="170" show-overflow-tooltip />
       <el-table-column label="证书主题" prop="subject" min-width="220" :formatter="formatCertificateSubjectColumn" show-overflow-tooltip />
-      <el-table-column label="证书模板" prop="profileName" min-width="150" show-overflow-tooltip />
       <el-table-column label="申请原因" prop="reason" min-width="160" show-overflow-tooltip />
       <el-table-column label="审核完成时间" prop="submitTime" width="170" align="center">
         <template #default="{ row }">
@@ -98,14 +98,14 @@
       <el-alert v-if="issueStep" class="issue-step-alert" :title="issueStep" type="info" show-icon :closable="false" />
       <el-form ref="issueFormRef" :model="issueForm" :rules="rules" label-width="108px" class="issue-form">
         <div class="issue-top-grid">
-          <el-form-item class="issue-type-item" :label="isRsaKmcEncryption ? '分发方式' : 'CSR来源'" prop="issueType">
+          <el-form-item class="issue-type-item" label="签发方式" prop="issueType">
             <el-segmented v-model="issueForm.issueType" :options="issueTypeOptions" :disabled="submitLoading" @change="handleIssueTypeChange" />
           </el-form-item>
           <el-form-item label="根证书">
             <el-input :model-value="current.rootName || current.rootId || '-'" disabled />
           </el-form-item>
           <el-form-item label="证书模板">
-            <el-input :model-value="current.profileName || '-'" disabled />
+            <el-input :model-value="current.displayProfileName || current.profileName || '-'" disabled />
           </el-form-item>
         </div>
 
@@ -193,14 +193,9 @@
                 <el-form-item v-if="current.issuerNotAfter || issueForm.issueType !== 'csr'" :class="{ 'issue-issuer-expiry': issueForm.issueType !== 'csr' }" :label="issueForm.issueType === 'csr' ? '签发 CA 到期' : '签发CA到期时间'">
                   <span>{{ current.issuerNotAfter ? parseTime(new Date(current.issuerNotAfter)) : '—' }}</span>
                 </el-form-item>
-                <el-form-item v-if="showGeneratedKeySize" label="密钥长度" class="issue-generated-key-field" :error="generatedKeySizeError">
-                  <el-select v-model="issueForm.generatedKeySize" :disabled="!!generatedKeySizeError || submitLoading" placeholder="请选择密钥长度">
-                    <el-option v-for="size in current.generatedKeyOptions?.sizes" :key="size" :value="size" :label="`${size} 位`" />
-                  </el-select>
-                </el-form-item>
-                <el-form-item v-else-if="isRsaKmcEncryption && !isCertUpdate" label="密钥长度">
-                  <el-select v-model="issueForm.kmcKeySize" :disabled="submitLoading" placeholder="请选择密钥长度">
-                    <el-option v-for="size in kmcKeySizes" :key="size" :value="size" :label="`RSA ${size}`" />
+                <el-form-item v-if="showGeneratedKeySize" label="密钥算法" :class="{ 'issue-generated-key-field': !isRsaKmcEncryption }" :error="generatedKeySizeError">
+                  <el-select v-model="issueForm.generatedKeySize" :disabled="!!generatedKeySizeError || submitLoading" placeholder="请选择密钥算法">
+                    <el-option v-for="option in issueKeyOptions.choices" :key="option.keySize" :value="option.keySize" :label="option.label" />
                   </el-select>
                 </el-form-item>
                 <el-form-item v-if="issueValidityPreview.expiry" label="到期时间">
@@ -683,7 +678,7 @@
         <el-descriptions-item label="原证书序列号">{{ detail.serialNumber || '-' }}</el-descriptions-item>
         <el-descriptions-item label="证书主题">{{ formatCertificateSubject(detail.subject) }}</el-descriptions-item>
         <el-descriptions-item label="根证书">{{ detail.rootName || detail.rootId || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="证书模板">{{ detail.profileName || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="证书模板">{{ detail.displayProfileName || detail.profileName || '-' }}</el-descriptions-item>
         <el-descriptions-item label="申请原因">{{ detail.reason || '-' }}</el-descriptions-item>
         <el-descriptions-item label="CSR">
           <pre class="csr-preview">{{ detail.csr || '-' }}</pre>
@@ -723,11 +718,12 @@ import CertSubject, { type SubjectItem } from '@/components/CertSubject/index.vu
 import { formatProfileValidity } from '@/utils/ca/profile-validity';
 import { parseJson } from '@/utils/json';
 import '../components/cert-issue-fields.css';
-import { keyUsageOptions, extendedKeyUsageOptions, getExtensionTypeMeta, normalizeExtensionKey, getExtensionLabel, normalizeKeyUsageValues, normalizeExtendedKeyUsageValues, getSanModeLabel } from '@/utils/raIssueExtensions';
+import { keyUsageOptions, extendedKeyUsageOptions, getExtensionTypeMeta, normalizeExtensionKey, getExtensionLabel, normalizeKeyUsageValues, normalizeExtendedKeyUsageValues, getSanModeLabel, isRequestExtension } from '@/utils/raIssueExtensions';
 import { resolveTemplateUsages } from '@/utils/raCertUsage';
 import { buildIssueSubjectItems, formatIssueSubject, readIssueCsrSubject, readIssueSubjectConstraints } from '@/utils/raIssueSubject';
 import { defaultIssueDuration, issueValidityUnits, resolveIssueValidity, type IssueValidityUnit } from '@/utils/raIssueValidity';
 import { isKmcKeyGeneration, kmcIssuedCertificate, rsaKmcKeyRequest, rsaKmcKeySizes } from '@/utils/raKmcKeyRequest';
+import { resolveIssueKeyOptions } from '@/utils/raIssueKeyOptions';
 import SKFClient from '@/api/skf/skf_api';
 import auth from '@/plugins/auth';
 import { intranetCertSyncLocation } from '@/utils/raIntranetCertNavigation';
@@ -777,9 +773,10 @@ const renewalClientConfirmed = ref(false);
 const renewalCheckLoading = ref(false);
 const renewalUsbChecks = ref<Record<string, { ready: boolean; message: string }>>({});
 const issueStep = ref('');
-const current = ref<Partial<RaCertIssue>>({});
+type IssueDisplay = Partial<RaCertIssue> & { displayProfileName?: string };
+const current = ref<IssueDisplay>({});
 const hasSubjectConstraints = computed(() => readIssueSubjectConstraints(parseJson(current.value.profileConf || '{}')?.subject).length > 0);
-const detail = ref<Partial<RaCertIssue>>({});
+const detail = ref<IssueDisplay>({});
 const issueResult = ref<Partial<RaCertIssueResult>>({});
 const hasEncryptionResult = computed(() => issueResult.value.encCertId != null || Boolean(issueResult.value.encCert));
 const showDualClientHint = computed(() =>
@@ -875,8 +872,9 @@ const supportsDualRoot = computed(() => {
   const algorithm = String(parseJson(String(current.value.conf || '{}'))?.rootAlgorithm || '').toUpperCase();
   return isPostQuantumDual.value || algorithm === 'SM2' || rootName.includes('SM2') || rootName.includes('ML-DSA') || rootName.includes('MLDSA');
 });
+const isSm2KmcSingle = computed(() => current.value.businessType === 'cert_apply' && current.value.generatedKeyOptions?.sm2KmcFileOnly === true);
 const isRsaKmcEncryption = computed(() => {
-  if (dualCertInfo.value?.certMode === 'dual') {
+  if (isSm2KmcSingle.value || dualCertInfo.value?.certMode === 'dual') {
     return false;
   }
   const conf = parseJson(String(current.value.conf || '{}')) || {};
@@ -902,7 +900,7 @@ const certApps = ref<string[]>([]);
 let skfClientPromise: Promise<any> | null = null;
 
 const issueTypeOptions = computed(() => {
-  if (isRsaKmcEncryption.value) {
+  if (isRsaKmcEncryption.value || isSm2KmcSingle.value) {
     return [
       { label: 'USB Key', value: 'usb_key' },
       { label: '签发到文件', value: 'file' }
@@ -947,12 +945,15 @@ const kmcKeySizes = computed(() => rsaKmcKeySizes(current.value.profileConf));
 const issueOpenedAt = ref(new Date());
 const customIssueDuration = ref(false);
 const showIssueValidity = computed(() => current.value.businessType === 'cert_apply');
-const showGeneratedKeySize = computed(() => showIssueValidity.value && issueForm.issueType !== 'csr' && !isRsaKmcEncryption.value);
-const generatedKeySizeError = computed(() => showGeneratedKeySize.value && !current.value.generatedKeyOptions?.sizes.length
-  ? '签发 CA 和模板没有可用的密钥长度，请检查模板配置' : '');
+const showGeneratedKeySize = computed(() => showIssueValidity.value && issueForm.issueType !== 'csr');
+const issueKeyOptions = computed(() =>
+  resolveIssueKeyOptions(current.value.generatedKeyOptions, isRsaKmcEncryption.value ? kmcKeySizes.value : undefined)
+);
+const generatedKeySizeError = computed(() => showGeneratedKeySize.value && !issueKeyOptions.value.choices.length
+  ? '签发 CA 和模板没有可用的密钥算法，请检查模板配置' : '');
 watch(
   [() => current.value, () => issueForm.issueType],
-  () => { issueForm.generatedKeySize = current.value.generatedKeyOptions?.defaultSize ?? undefined; },
+  () => { issueForm.generatedKeySize = issueKeyOptions.value.defaultSize; },
   { flush: 'sync' }
 );
 const csrSubject = computed(() => {
@@ -1156,7 +1157,7 @@ async function handleIssue(row: RaCertIssue) {
     return;
   }
   const res = await getRaCertIssue(row.businessType, row.businessId);
-  current.value = res.data || row;
+  current.value = issueWithDisplayProfile(row, res.data);
   if (current.value.businessType === 'cert_renewal') {
     renewalPin.value = '';
     renewalStep.value = '';
@@ -1197,11 +1198,13 @@ async function handleIssue(row: RaCertIssue) {
     applyDefaultIssueDuration();
   }
   issueForm.kmcKeySize = kmcKeySizes.value[0] || 2048;
-  issueForm.csr = current.value.csr || '';
+  issueForm.csr = isSm2KmcSingle.value ? '' : current.value.csr || '';
   issueForm.subject = current.value.subject || '';
   issueForm.subjectItems = buildIssueSubjectItems(parseJson(current.value.profileConf || '{}')?.subject, current.value.subject);
   issueForm.extensionItems = buildIssueExtensionItems(parseJson(current.value.profileConf || '{}')?.extensions || []);
-  if (isPostQuantumUpdate.value) {
+  if (isSm2KmcSingle.value) {
+    issueForm.issueType = 'file';
+  } else if (isPostQuantumUpdate.value) {
     issueForm.issueType = 'csr';
   } else if (isRsaKmcEncryption.value) {
     issueForm.issueType = 'usb_key';
@@ -1447,9 +1450,24 @@ async function handleDelete(row: RaCertIssue) {
   await getList();
 }
 
+function issueWithDisplayProfile(row: RaCertIssue, detail?: RaCertIssue | null): IssueDisplay {
+  const issue = detail || row;
+  if (row.businessType === 'cert_apply' && row.profileName) {
+    try {
+      const conf = JSON.parse(issue.conf || row.conf || '{}');
+      if (String(conf?.certMode || '').toLowerCase() === 'dual') {
+        return { ...issue, displayProfileName: row.profileName };
+      }
+    } catch {
+      return issue;
+    }
+  }
+  return issue;
+}
+
 async function handleDetail(row: RaCertIssue) {
   const res = await getRaCertIssue(row.businessType, row.businessId);
-  detail.value = res.data || row;
+  detail.value = issueWithDisplayProfile(row, res.data);
   detailOpen.value = true;
 }
 
@@ -1463,6 +1481,10 @@ function submitIssue() {
     }
     if (isPostQuantumUpdate.value && issueForm.issueType !== 'csr') {
       ElMessage.error('抗量子证书只支持客户端生成密钥并提交 CSR');
+      return;
+    }
+    if (isSm2KmcSingle.value && issueForm.issueType === 'csr') {
+      ElMessage.warning('SM2加密单证由 KMC 生成密钥，请选择 USB Key 或签发到文件');
       return;
     }
     if (isRsaKmcEncryption.value && issueForm.issueType === 'csr') {
@@ -1483,19 +1505,24 @@ function submitIssue() {
       ElMessage.warning((error as Error).message);
       return;
     }
-    const options = current.value.generatedKeyOptions;
-    const size = issueForm.generatedKeySize;
-    const selection = showGeneratedKeySize.value && options?.algorithm && size != null && options.sizes.includes(size)
-      ? { keyAlgorithm: options.algorithm, keySize: size }
+    const selectedOption = showGeneratedKeySize.value
+      ? issueKeyOptions.value.choices.find((option) => option.keySize === issueForm.generatedKeySize)
+      : undefined;
+    const selection = selectedOption
+      ? { keyAlgorithm: selectedOption.keyAlgorithm, keySize: selectedOption.keySize }
       : undefined;
     if (showGeneratedKeySize.value && !selection) {
-      ElMessage.warning(generatedKeySizeError.value || '请选择证书模板允许的密钥长度');
+      ElMessage.warning(generatedKeySizeError.value || '请选择证书模板允许的密钥算法');
       return;
     }
+    const isSm2KmcUsbIssue = isSm2KmcSingle.value && issueForm.issueType === 'usb_key';
+    let importingIssuedSm2Certificate = false;
     submitLoading.value = true;
     issueStep.value = isCertUpdate.value ? '正在调用 CA 执行证书更新（换密钥）...' : '正在调用 CA 执行证书签发...';
     try {
-      const kmcRequest = isRsaKmcEncryption.value && !isCertUpdate.value ? rsaKmcKeyRequest(current.value.profileConf, issueForm.kmcKeySize) : {};
+      const kmcRequest = isRsaKmcEncryption.value && !isCertUpdate.value
+        ? rsaKmcKeyRequest(current.value.profileConf, selection?.keySize ?? issueForm.kmcKeySize)
+        : {};
       const subject = resolveIssueSubject();
       let csr = issueForm.csr;
       // GM3000 discards native PIN authentication when its application handle closes.
@@ -1508,7 +1535,7 @@ function submitIssue() {
           await withTimeout(skf.checkPIN(appPath, issueForm.pin), 15000, '验证 PIN 超时');
         }
         if (!isRsaKmcEncryption.value) {
-          issueStep.value = '正在 USB Key 中生成密钥并创建 CSR...';
+          issueStep.value = isSm2KmcSingle.value ? '正在 USB Key 中生成 SM2 封装密钥并创建 CSR...' : '正在 USB Key 中生成密钥并创建 CSR...';
           const algorithm = selection?.keyAlgorithm ?? resolveKeyAlgorithm();
           const keySize = selection?.keySize ?? resolveKeySize();
           try {
@@ -1547,7 +1574,7 @@ function submitIssue() {
         ...selection,
         ...kmcRequest,
         issueType: issueForm.issueType,
-        csr: csr || undefined,
+        csr: isSm2KmcSingle.value && issueForm.issueType === 'file' ? undefined : csr || undefined,
         subject: subject || undefined,
         ...issueValidityRequest(validity),
         extensions: buildIssueExtensionsPayload(),
@@ -1559,10 +1586,16 @@ function submitIssue() {
         container: issueForm.issueType === 'usb_key' ? issueForm.containerName : undefined
       });
       const data = res.data;
-      const kmc = kmcIssuedCertificate(data, isRsaKmcEncryption.value);
+      const kmc = kmcIssuedCertificate(data, isRsaKmcEncryption.value || isSm2KmcSingle.value);
+      if (isSm2KmcUsbIssue) {
+        if (!data?.cert || data.certId == null) {
+          throw new Error('未收到完整的签发结果，请核对签发记录后再操作');
+        }
+        importingIssuedSm2Certificate = true;
+      }
       if (issueForm.issueType === 'usb_key' && res.data?.cert) {
         const skf = await getSkfClient();
-        if (kmc && !data?.encCertId) {
+        if (kmc && !data?.encCertId && !isSm2KmcSingle.value) {
           if (!res.data.encryptionPrivateKey) {
             throw new Error('CA未返回可写入 USBKey 的 RSA 加密私钥材料');
           }
@@ -1597,26 +1630,29 @@ function submitIssue() {
             '写入 USB Key 证书超时'
           );
         } else {
-          issueStep.value = '正在写入证书到 USB Key...';
-          await withTimeout(
-            skf.importCertificate(
-              issueForm.provider,
-              issueForm.device,
-              issueForm.appName,
-              issueForm.containerName,
-              true,
-              res.data.cert,
-              operationPin
-            ),
-            30000,
-            '写入 USB Key 证书超时'
-          );
-          if (res.data.encCert) {
+          if (!isSm2KmcSingle.value) {
+            issueStep.value = '正在写入证书到 USB Key...';
+            await withTimeout(
+              skf.importCertificate(
+                issueForm.provider,
+                issueForm.device,
+                issueForm.appName,
+                issueForm.containerName,
+                true,
+                res.data.cert,
+                operationPin
+              ),
+              30000,
+              '写入 USB Key 证书超时'
+            );
+          }
+          const encryptionCert = isSm2KmcSingle.value ? res.data.cert : res.data.encCert;
+          if (encryptionCert) {
             if (!res.data.encryptionPrivateKey) {
               throw new Error('CA未返回可写入 USBKey 的加密私钥材料');
             }
             issueStep.value = '正在写入 KMC 加密密钥对到 USB Key...';
-            await withTimeout(
+            const importedKey = await withTimeout(
               skf.importKeyPair(
                 issueForm.provider,
                 issueForm.device,
@@ -1631,23 +1667,30 @@ function submitIssue() {
               30000,
               '写入 KMC 加密密钥对超时'
             );
+            if (isSm2KmcSingle.value && importedKey === false) {
+              throw new Error('USB Key 未能导入 SM2 加密密钥对');
+            }
             issueStep.value = '正在写入加密证书到 USB Key...';
-            await withTimeout(
+            const importedCert = await withTimeout(
               skf.importCertificate(
                 issueForm.provider,
                 issueForm.device,
                 issueForm.appName,
                 issueForm.containerName,
                 false,
-                res.data.encCert,
+                encryptionCert,
                 operationPin
               ),
               30000,
               '写入加密证书超时'
             );
+            if (isSm2KmcSingle.value && importedCert === false) {
+              throw new Error('USB Key 未能导入 SM2 加密证书');
+            }
           }
         }
       }
+      importingIssuedSm2Certificate = false;
       issueStep.value = '证书签发成功，正在刷新待签发列表...';
       issueResultType.value = current.value.businessType;
       renewalRaDownloadStatus.value = 'idle';
@@ -1659,6 +1702,17 @@ function submitIssue() {
       issueResultOpen.value = true;
       await getList();
     } catch (error) {
+      if (importingIssuedSm2Certificate) {
+        const detail = (error as { message?: string } | null)?.message || '设备未返回具体原因';
+        issueOpen.value = false;
+        try {
+          await getList();
+        } catch {
+          // The device write failure remains the primary error if refreshing also fails.
+        }
+        ElMessage.error(`证书已签发，但写入USB Key失败：${detail}`);
+        return;
+      }
       if (current.value.businessType === 'cert_reissue') {
         try {
           await getList();
@@ -1688,7 +1742,7 @@ function closeIssueDialog() {
 
 function resetIssueForm() {
   issueForm.kmcKeySize = 2048;
-  issueForm.generatedKeySize = current.value.generatedKeyOptions?.defaultSize ?? undefined;
+  issueForm.generatedKeySize = issueKeyOptions.value.defaultSize;
   issueForm.issueType = 'csr';
   issueForm.csr = '';
   issueForm.subject = '';
@@ -1744,7 +1798,7 @@ function defaultSanMode(modes?: string[]) {
 
 function buildIssueExtensionItems(extensions: any[]) {
   return (extensions || [])
-    .filter((ext: any) => ext?.inRequest === 'required' || ext?.inRequest === 'optional' || (ext?.required && ext?.subjectAltName))
+    .filter((ext: any) => isRequestExtension(ext) || (ext?.required && ext?.subjectAltName))
     .map((ext: any, index: number) => {
       const meta = getExtensionTypeMeta(ext);
       const key = normalizeExtensionKey(meta.description);

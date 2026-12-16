@@ -103,8 +103,8 @@ export interface EmployeeDistributionScheme {
   linked?: boolean;
   packageName?: string;
   certificateDistribution?: boolean;
-  email: { type: EmployeeMailType; title: string; body: string };
-  dingtalk: { type: 'text' | 'markdown'; title: string; body: string };
+  email: { type: EmployeeMailType | ''; title: string; body: string };
+  dingtalk: { type: 'text' | 'markdown' | ''; title: string; body: string };
 }
 
 export interface EmployeePfxPasswordRule {

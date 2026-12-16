@@ -28,7 +28,8 @@
       </el-descriptions-item>
       <el-descriptions-item v-if="!noticeMode">
         <template #label><span class="summary-label" title="发送渠道">发送渠道</span></template>
-        {{ singleChannelLabel || configuredChannelLabel || (retryOnly ? '仅钉钉' : messageType === 'MIXED' ? '邮件、钉钉' : messageType === 'TEXT' ? '邮件' : '-') }}
+        {{ retryOnly && !singleChannelLabel ? '仅钉钉' : dualChannelHelp ? '邮件、钉钉' : singleChannelLabel || configuredChannelLabel || (messageType === 'TEXT' ? '邮件' : '-') }}
+        <DistributionModeHelp v-if="dualChannelHelp" :text="dualChannelHelp" />
       </el-descriptions-item>
       <el-descriptions-item v-if="options?.retryDingtalkCount && certificateChannel !== 'DINGTALK'" label="补发钉钉">
         {{ options.retryDingtalkCount }} 条邮件已成功，不再发邮件
@@ -114,6 +115,7 @@
 
 <script setup lang="ts">
 import { computed, h, ref } from 'vue';
+import DistributionModeHelp from './DistributionModeHelp.vue';
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus';
 import {
   getEmployeeDistributionOptions,
@@ -148,6 +150,21 @@ const configuredChannelLabel = computed(() => {
   if (email && ding) return groups.some(group => group.linked)
     ? '邮件、钉钉（先邮件后钉钉）' : '邮件、钉钉（独立发送）';
   return email ? '仅邮件' : ding ? '仅钉钉' : '';
+});
+const linkedHelp = '已开启通知联动。先发送邮件，邮件发送成功后再发送对应人员的钉钉通知；若邮件发送失败，则不发送该人员的钉钉通知。';
+const independentHelp = '当前为独立发送模式。邮件与钉钉独立发送，任一渠道发送失败均不影响另一渠道。';
+const dualChannelHelp = computed(() => {
+  if (singleChannelLabel.value || retryOnly.value) return '';
+  const groups = chosenScheme.value?.groups;
+  if (!groups?.some(group => group.email !== undefined)) return messageType.value === 'MIXED' ? linkedHelp : '';
+  if (!groups.some(group => group.email) || !groups.some(group => group.dingtalk)) return '';
+  if (groups.every(group => group.email && group.dingtalk && group.linked)) return linkedHelp;
+  if (groups.every(group => group.email && group.dingtalk && !group.linked)) return independentHelp;
+  return groups.map(group => {
+    const mode = group.retryOnly ? '补发钉钉' : group.email && group.dingtalk
+      ? (group.linked ? linkedHelp : independentHelp) : group.email ? '仅邮件' : '仅钉钉';
+    return `${group.name}（${group.count} 张证书） ${mode}`;
+  }).join('；');
 });
 const attachments = ref<UploadUserFile[]>([]);
 let selected: EmployeeDistributionSelection;

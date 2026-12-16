@@ -42,6 +42,10 @@ export function normalizeExtensionKey(description: string) {
   return (description || '').replace(/[-_\s]/g, '').toLowerCase();
 }
 
+export function isRequestExtension(extension?: { inRequest?: string | null } | null) {
+  return extension?.inRequest === 'required' || extension?.inRequest === 'optional';
+}
+
 export function getExtensionLabel(ext: any) {
   const meta = getExtensionTypeMeta(ext);
   const key = normalizeExtensionKey(meta.description);

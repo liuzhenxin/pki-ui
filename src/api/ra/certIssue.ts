@@ -26,7 +26,7 @@ export interface RaCertIssue {
   profileConf?: string;
   encryptionProfileValidity?: string;
   issuerNotAfter?: string;
-  generatedKeyOptions?: { algorithm?: 'RSA' | 'SM2'; sizes: number[]; defaultSize?: number };
+  generatedKeyOptions?: { algorithm?: 'RSA' | 'SM2'; sizes: number[]; defaultSize?: number; sm2KmcFileOnly?: boolean };
   oldCertId?: string | number;
   serialNumber?: string;
   subject?: string;
