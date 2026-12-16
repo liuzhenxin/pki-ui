@@ -13,6 +13,91 @@ export interface RootHierarchyEntry {
   signerId?: string | number;
 }
 
+export interface CaCertificateVersion {
+  version: number;
+  status: 'CURRENT' | 'PENDING' | 'HISTORICAL' | 'SUPERSEDED';
+  certificateSha256: string;
+  serialNumber: string;
+  notBefore: string;
+  notAfter: string;
+  certificatePem: string;
+  chainPem: string;
+}
+
+export interface CaCertificateVersions {
+  selfSigned: boolean;
+  signerBound: boolean;
+  sm2RootExtensionCorrectionAvailable?: boolean;
+  sm2RootDcOrderReissueAvailable?: boolean;
+  sm2RootDcOrderReissueUnavailableReason?: string | null;
+  sm2RootWindowsDcOrderReissueAvailable?: boolean;
+  sm2RootWindowsDcOrderReissueUnavailableReason?: string | null;
+  windowsIssuerPreview?: { current: string; reissued?: string | null } | null;
+  apps01WindowsDcCsrAvailable?: boolean;
+  apps01WindowsDcCsrUnavailableReason?: string | null;
+  currentCertificateSha256: string;
+  versions: CaCertificateVersion[];
+}
+
+const certificateVersionsUrl = (id: RootHierarchyEntry['id']) => `/ca/v1/roots/${id}/certificate-versions`;
+
+export function listCaCertificateVersions(id: RootHierarchyEntry['id']): Promise<Result<CaCertificateVersions>> {
+  return request({ url: certificateVersionsUrl(id), method: 'get' }) as any;
+}
+
+export function renewRootCertificate(id: RootHierarchyEntry['id'], expectedCertificateSha256: string, notAfter: string) {
+  return request({ url: `${certificateVersionsUrl(id)}/self-renew`, method: 'post', data: { expectedCertificateSha256, notAfter } });
+}
+
+export function reissueSm2RootExtensions(id: RootHierarchyEntry['id'], expectedCertificateSha256: string) {
+  return request({ url: `${certificateVersionsUrl(id)}/sm2-root-extension-reissue`, method: 'post', data: { expectedCertificateSha256 } });
+}
+
+export function reissueSm2RootWindowsDcOrder(
+  id: RootHierarchyEntry['id'],
+  expectedCertificateSha256: string,
+  name: string
+): Promise<Result<RootHierarchyEntry['id']>> {
+  return request({
+    url: `${certificateVersionsUrl(id)}/sm2-root-windows-dc-reissue`,
+    method: 'post',
+    data: { expectedCertificateSha256, name }
+  }) as any;
+}
+
+export function createCaRenewalCsr(
+  id: RootHierarchyEntry['id'],
+  expectedCertificateSha256: string,
+  apps01WindowsDcOrder = false
+): Promise<Result<{ csrPem: string }>> {
+  return request({
+    url: `${certificateVersionsUrl(id)}/csr`,
+    method: 'post',
+    data: { expectedCertificateSha256, ...(apps01WindowsDcOrder && { apps01WindowsDcOrder }) }
+  }) as any;
+}
+
+export function importCaRenewalCertificate(
+  id: RootHierarchyEntry['id'],
+  expectedCertificateSha256: string,
+  certificatePem: string,
+  parentChainPem: string
+) {
+  return request({
+    url: `${certificateVersionsUrl(id)}/import`,
+    method: 'post',
+    data: { expectedCertificateSha256, certificatePem, parentChainPem }
+  });
+}
+
+export function activateCaCertificateVersion(id: RootHierarchyEntry['id'], version: number, expectedCertificateSha256: string) {
+  return request({ url: `${certificateVersionsUrl(id)}/${version}/activate`, method: 'put', data: { expectedCertificateSha256 } });
+}
+
+export function deletePendingRootCertificateVersion(id: RootHierarchyEntry['id'], version: number, expectedCertificateSha256: string) {
+  return request({ url: `${certificateVersionsUrl(id)}/${version}`, method: 'delete', data: { expectedCertificateSha256 } });
+}
+
 export interface ExistingCaImport {
   name: string;
   certificate: string;
@@ -68,6 +153,14 @@ export function listRootHierarchy(): Promise<Result<RootHierarchyEntry[]>> {
     url: '/ca/v1/roots/tree',
     method: 'get'
   }) as any;
+}
+
+export function getIssuedSerialNumberLength(id: RootHierarchyEntry['id']): Promise<Result<number>> {
+  return request({ url: `/ca/v1/roots/${id}/issued-serial-number-length`, method: 'get' }) as any;
+}
+
+export function updateIssuedSerialNumberLength(id: RootHierarchyEntry['id'], bytes: number): Promise<Result<number>> {
+  return request({ url: `/ca/v1/roots/${id}/issued-serial-number-length`, method: 'put', data: { bytes } }) as any;
 }
 
 // 获取根证书分页列表
@@ -136,11 +229,12 @@ export function issueCaIdentityCert(data: any): Promise<Result<any>> {
   }) as any;
 }
 
-// 删除所有根证书
-export function deleteAllRootCa(): Promise<Result<any>> {
+// 删除指定根证书
+export function removeRootCa(id: string | number): Promise<Result<void>> {
   return request({
-    url: '/ca/v1/roots/deleteAll',
-    method: 'delete'
+    url: '/ca/v1/roots',
+    method: 'delete',
+    data: [String(id)]
   }) as any;
 }
 

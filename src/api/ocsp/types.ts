@@ -4,10 +4,11 @@ export interface OcspAdminPage<T> {
 }
 
 export interface OcspResponder {
-  id?: number;
+  id?: number | string;
   name: string;
-  caId: number | string;
+  caId?: number | string | null;
   signerCert?: string;
+  signerNotAfter?: string;
   signerType: 'HSM' | 'SOFTWARE' | string;
   signerConf?: string;
   status?: string;
@@ -80,6 +81,7 @@ export interface OcspDashboardSummary {
 }
 
 export interface OcspCertStatus {
+  failureCode?: string;
   serialNumber: string;
   caId: number;
   status: string;

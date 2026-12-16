@@ -26,7 +26,9 @@
         <el-button type="success" plain icon="Edit" :disabled="single" @click="handleUpdate" v-hasPermi="['system:user:edit']">修改</el-button>
       </el-col>
       <el-col :span="1.5">
-        <el-button type="danger" plain icon="Delete" :disabled="multiple" @click="handleDelete" v-hasPermi="['system:user:remove']">删除</el-button>
+        <el-button type="danger" plain icon="Delete" :disabled="multiple" @click="handleDelete" v-hasPermi="['sys:user:remove', 'system:user:remove']"
+          >删除</el-button
+        >
       </el-col>
       <el-col :span="1.5">
         <el-button type="info" plain icon="Upload" @click="handleImport" v-hasPermi="['system:user:import']">导入</el-button>
@@ -60,19 +62,28 @@
       <el-table-column label="操作" align="center" width="180" class-name="small-padding fixed-width">
         <template #default="scope">
           <el-tooltip content="详情" placement="top">
-            <el-button link type="primary" icon="View" @click="handleDetail(scope.row)"></el-button>
+            <el-button link type="primary" icon="View" aria-label="详情" @click="handleDetail(scope.row)"></el-button>
           </el-tooltip>
           <el-tooltip content="修改" placement="top" v-if="scope.row.id !== 1">
             <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['system:user:edit']"></el-button>
           </el-tooltip>
           <el-tooltip content="删除" placement="top" v-if="scope.row.id !== 1">
-            <el-button link type="primary" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['system:user:remove']"></el-button>
+            <el-button
+              link
+              type="primary"
+              icon="Delete"
+              @click="handleDelete(scope.row)"
+              v-hasPermi="['sys:user:remove', 'system:user:remove']"
+            ></el-button>
           </el-tooltip>
           <el-tooltip content="重置密码" placement="top" v-if="scope.row.id !== 1">
-            <el-button link type="primary" icon="Key" @click="handleResetPwd(scope.row)" v-hasPermi="['system:user:resetPwd']"></el-button>
-          </el-tooltip>
-          <el-tooltip content="分配角色" placement="top" v-if="scope.row.id !== 1">
-            <el-button link type="primary" icon="CircleCheck" @click="handleAuthRole(scope.row)" v-hasPermi="['system:user:edit']"></el-button>
+            <el-button
+              link
+              type="primary"
+              icon="Key"
+              @click="handleResetPwd(scope.row)"
+              v-hasPermi="['sys:user:modify', 'system:user:resetPwd']"
+            ></el-button>
           </el-tooltip>
         </template>
       </el-table-column>
@@ -86,7 +97,7 @@
         <el-row>
           <el-col :span="12">
             <el-form-item label="用户名称" prop="username">
-              <el-input v-model="form.username" placeholder="请输入用户名称" maxlength="30" :disabled="form.id != undefined" />
+              <el-input v-model="form.username" placeholder="例如 manager01" maxlength="30" :disabled="form.id != undefined" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -193,6 +204,9 @@
       <el-descriptions class="kmc-user-detail" :column="2" border>
         <el-descriptions-item label="用户编号">{{ detail.id || '-' }}</el-descriptions-item>
         <el-descriptions-item label="用户名称">{{ detail.username || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="当前角色" :span="2">
+          {{ detail.roleIds?.length === 1 && String(detail.roleIds[0]) === KMC_BIZ_ROLE_ID ? '业务管理员' : '请核对角色绑定' }}
+        </el-descriptions-item>
         <el-descriptions-item label="手机号码">{{ detail.mobile || '-' }}</el-descriptions-item>
         <el-descriptions-item label="邮箱">{{ detail.mail || '-' }}</el-descriptions-item>
         <el-descriptions-item label="状态">
@@ -227,6 +241,7 @@
 <script setup name="User" lang="ts">
 import { addUser, listUser, getUser, delUser, updateUser, resetUserPwd, changeStatus, saveUserWithCert } from '@/api/system/user';
 import { getToken } from '@/utils/auth';
+import { usernameFormatError } from '@/utils/applicationAuthorization';
 import { UserForm, UserQuery, UserVO } from '@/api/system/user/types';
 import { FormInstance, UploadInstance, UploadUserFile, UploadProps, UploadRawFile, genFileId } from 'element-plus';
 import X509Cert from '@/components/X509Cert/index.vue';
@@ -302,7 +317,14 @@ const data = reactive<{
   rules: {
     username: [
       { required: true, message: '用户名称不能为空', trigger: 'blur' },
-      { min: 2, max: 20, message: '用户名称长度必须介于 2 和 20 之间', trigger: 'blur' }
+      { min: 2, max: 20, message: '用户名称长度必须介于 2 和 20 之间', trigger: 'blur' },
+      {
+        validator: (_rule, value) => {
+          const error = form.value.id == null && value ? usernameFormatError(value) : '';
+          return error ? new Error(error) : true;
+        },
+        trigger: ['blur', 'change']
+      }
     ],
     password: [
       { required: true, message: '用户密码不能为空', trigger: 'blur' },
@@ -410,20 +432,6 @@ function handleStatusChange(row: any, newStatus: number) {
     });
 }
 
-/** 更多操作 */
-function handleCommand(command: string, row: any) {
-  switch (command) {
-    case 'handleResetPwd':
-      handleResetPwd(row);
-      break;
-    case 'handleAuthRole':
-      handleAuthRole(row);
-      break;
-    default:
-      break;
-  }
-}
-
 /** 重置密码按钮操作 */
 function handleResetPwd(row: any) {
   ElMessageBox.prompt('请输入"' + row.username + '"的新密码', '提示', {
@@ -439,12 +447,6 @@ function handleResetPwd(row: any) {
       });
     })
     .catch(() => {});
-}
-
-/** 分配角色 */
-function handleAuthRole(row: any) {
-  const userId = row.id;
-  proxy?.$router.push('/system/user-auth/role/' + userId);
 }
 
 function handleDetail(row: any) {

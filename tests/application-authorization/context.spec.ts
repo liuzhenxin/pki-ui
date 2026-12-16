@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { allowedCreateDepartments, canSubmitUserAction } from '../../src/utils/applicationAuthorization';
+import {
+  allowedCreateDepartments,
+  canSubmitUserAction,
+  usernameFormatError,
+  validUserPasswordLength
+} from '../../src/utils/applicationAuthorization';
 import {
   getApplicationAuthorizationContext,
   submitUserAction,
@@ -26,6 +31,18 @@ beforeEach(() => {
   mocks.request.mockReset();
 });
 describe('current application UI contract', () => {
+  it.each(['manager', 'manager01', '1111a', 'BizADMIN', 'a'.repeat(30)])('accepts a valid username %s', (username) => {
+    expect(usernameFormatError(username)).toBe('');
+  });
+  it.each(['1111', '0000'])('explains the missing letter for %s', (username) => {
+    expect(usernameFormatError(username)).toBe('至少包含一个英文字母');
+  });
+  it.each(['mgr_01', '管理员', 'manager ', 'A-1', 'a'.repeat(31)])('rejects an invalid username %s', (username) => {
+    expect(usernameFormatError(username)).not.toBe('');
+  });
+  it.each([0, 5, 6, 20, 21, 30, 31])('matches Admin password length checks for %i characters', (length) => {
+    expect(validUserPasswordLength('x'.repeat(length))).toBe(length >= 6 && length <= 30);
+  });
   it('missing capabilities fail closed', () => {
     expect(canSubmitUserAction(undefined, 'CREATE_USER')).toBe(false);
   });

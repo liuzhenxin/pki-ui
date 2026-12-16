@@ -3,8 +3,10 @@ import { ref, reactive, toRefs, getCurrentInstance, ComponentInternalInstance, n
 import { ElMessage, ElMessageBox, FormInstance, FormRules, UploadProps, UploadUserFile } from 'element-plus';
 import { UploadFilled, View, Plus, Delete, Top, Bottom } from '@element-plus/icons-vue';
 import { to } from 'await-to-js';
+import { saveAs } from 'file-saver';
 import { useRouter } from 'vue-router';
 import { parseJson, parseKeyAlgorithms } from '@/utils/json';
+import { isGenericSubCaProfile } from '@/utils/ca/profile-subject';
 import {
   pageProfile,
   getProfile,
@@ -203,7 +205,7 @@ async function submitImport() {
     uploadDialog.visible = false;
     await getList();
   } catch (error) {
-    ElMessage.error('导入失败');
+    ElMessage.error(error instanceof Error ? error.message : '导入失败');
   } finally {
     uploadDialog.loading = false;
   }
@@ -218,15 +220,17 @@ async function handleExport() {
 
   try {
     const blob = await exportProfile(ids.value);
-    const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `profiles_${new Date().getTime()}.zip`;
-    link.click();
-    window.URL.revokeObjectURL(url);
+    if (blob.type.split(';')[0] !== 'application/zip') {
+      const error = await blob
+        .text()
+        .then(JSON.parse)
+        .catch(() => null);
+      throw new Error(error?.msg || 'CA 后端未返回 JSON 模板压缩包，请核对镜像版本。');
+    }
+    saveAs(blob, 'certificate-profiles.zip');
     ElMessage.success('导出成功');
   } catch (error) {
-    ElMessage.error('导出失败');
+    ElMessage.error(error instanceof Error ? error.message : '导出失败');
   }
 }
 
@@ -393,18 +397,13 @@ async function submitForm() {
   });
 }
 
-/** 文件上传前校验 */
-const beforeUpload: UploadProps['beforeUpload'] = (file) => {
-  const isJson = file.name.endsWith('.json') || file.name.endsWith('.xml');
-  if (!isJson) {
-    ElMessage.error('只支持上传JSON或XML文件');
-    return false;
-  }
-  return true;
-};
-
-/** 文件上传 */
+/** 选择待导入的 JSON 模板 */
 const handleFileChange: UploadProps['onChange'] = (uploadFile, uploadFiles) => {
+  if (!uploadFile.name.toLowerCase().endsWith('.json')) {
+    ElMessage.error('请选择 JSON 证书模板文件');
+    uploadDialog.fileList = uploadFiles.filter((file) => file.uid !== uploadFile.uid);
+    return;
+  }
   uploadDialog.fileList = uploadFiles;
 };
 
@@ -451,10 +450,12 @@ loadDualProfilePairs();
             <el-button type="danger" plain icon="Delete" :disabled="multiple" @click="handleDelete">删除</el-button>
           </el-col>
           <el-col :span="1.5">
-            <el-button type="warning" plain icon="Upload" @click="handleImport">导入</el-button>
+            <el-button v-hasPermi="['ca:profile:import']" type="warning" plain icon="Upload" @click="handleImport">导入</el-button>
           </el-col>
           <el-col :span="1.5">
-            <el-button type="info" plain icon="Download" :disabled="multiple" @click="handleExport">导出</el-button>
+            <el-button v-hasPermi="['ca:profile:export']" type="info" plain icon="Download" :disabled="multiple" @click="handleExport">
+              导出
+            </el-button>
           </el-col>
           <right-toolbar v-model:show-search="showSearch" @query-table="getList"></right-toolbar>
         </el-row>
@@ -476,7 +477,7 @@ loadDualProfilePairs();
         <el-table-column label="操作" fixed="right" width="200" class-name="small-padding fixed-width">
           <template #default="scope">
             <el-tooltip content="详情" placement="top">
-              <el-button link type="primary" icon="View" @click="handleDetail(scope.row)"></el-button>
+              <el-button link type="primary" icon="View" aria-label="详情" @click="handleDetail(scope.row)"></el-button>
             </el-tooltip>
             <el-tooltip content="修改" placement="top">
               <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)"></el-button>
@@ -672,21 +673,13 @@ loadDualProfilePairs();
 
     <!-- 导入证书模板对话框 -->
     <el-dialog v-model="uploadDialog.visible" title="导入证书模板" width="600px" append-to-body>
-      <el-upload
-        drag
-        :auto-upload="false"
-        :file-list="uploadDialog.fileList"
-        :on-change="handleFileChange"
-        :before-upload="beforeUpload"
-        multiple
-        accept=".json,.xml"
-      >
+      <el-upload v-model:file-list="uploadDialog.fileList" drag :auto-upload="false" :on-change="handleFileChange" multiple accept=".json">
         <el-icon class="el-icon--upload">
           <upload-filled />
         </el-icon>
         <div class="el-upload__text">将文件拖到此处，或<em>点击上传</em></div>
         <template #tip>
-          <div class="el-upload__tip">支持 .json, .xml 格式的证书模板文件</div>
+          <div class="el-upload__tip">上传 .json 单证书模板。模板名称取自 metadata.category。</div>
         </template>
       </el-upload>
       <template #footer>
@@ -712,7 +705,12 @@ loadDualProfilePairs();
           <el-descriptions-item label="描述" :span="2">{{ detailDialog.data.description || '-' }}</el-descriptions-item>
         </el-descriptions>
 
-        <CertProfile v-if="detailDialog.confData" :profile="detailDialog.confData" />
+        <CertProfile
+          v-if="detailDialog.confData"
+          :profile="detailDialog.confData"
+          :generic-sub-ca="isGenericSubCaProfile(detailDialog.data, detailDialog.confData)"
+          :windows-subject-order="(detailDialog.confData.certLevel || detailDialog.data?.type) === 'RootCA'"
+        />
       </div>
 
       <template #footer>

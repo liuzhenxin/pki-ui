@@ -1,3 +1,5 @@
+import { ElNotification } from 'element-plus';
+
 export default async function request(options: {
   url: string;
   method: string;
@@ -19,5 +21,11 @@ export default async function request(options: {
     body: options.data === undefined ? undefined : JSON.stringify(options.data)
   });
   if (!response.ok) throw new Error('Fixture HTTP denial');
-  return response.json();
+  const body = await response.json();
+  // Match the shared interceptor for business failures returned with HTTP 200.
+  if (body.code && body.code !== 'OK') {
+    ElNotification.error({ title: body.msg });
+    throw new Error('Fixture business error');
+  }
+  return body;
 }

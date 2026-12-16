@@ -60,7 +60,7 @@
           <template #header>
             <el-row :gutter="10">
               <el-col :span="1.5">
-                <el-button v-has-permi="['system:user:add']" type="primary" plain icon="Plus" @click="handleAdd()">新增</el-button>
+                <el-button v-has-permi="['sys:user:save', 'system:user:add']" type="primary" plain icon="Plus" @click="handleAdd()">新增</el-button>
               </el-col>
               <el-col :span="1.5">
                 <el-button v-has-permi="['system:user:edit']" type="success" plain :disabled="single" icon="Edit" @click="handleUpdate()">
@@ -68,7 +68,14 @@
                 </el-button>
               </el-col>
               <el-col :span="1.5">
-                <el-button v-has-permi="['system:user:remove']" type="danger" plain :disabled="multiple" icon="Delete" @click="handleDelete()">
+                <el-button
+                  v-has-permi="['sys:user:remove', 'system:user:remove']"
+                  type="danger"
+                  plain
+                  :disabled="multiple"
+                  icon="Delete"
+                  @click="handleDelete()"
+                >
                   删除
                 </el-button>
               </el-col>
@@ -101,7 +108,13 @@
             <el-table-column v-if="columns[4].visible" key="phonenumber" label="手机号码" align="center" prop="mobile" width="120" />
             <el-table-column v-if="columns[5].visible" key="status" label="状态" align="center">
               <template #default="scope">
-                <el-switch v-model="scope.row.status" active-value="0" inactive-value="1" @change="handleStatusChange(scope.row)"></el-switch>
+                <el-switch
+                  v-has-permi="['sys:user:modify', 'system:user:edit']"
+                  v-model="scope.row.status"
+                  :active-value="0"
+                  :inactive-value="1"
+                  @change="(value) => handleStatusChange(scope.row, value as number)"
+                ></el-switch>
               </template>
             </el-table-column>
 
@@ -117,11 +130,23 @@
                   <el-button v-hasPermi="['system:user:edit']" link type="primary" icon="Edit" @click="handleUpdate(scope.row)"></el-button>
                 </el-tooltip>
                 <el-tooltip v-if="scope.row.id !== 1" content="删除" placement="top">
-                  <el-button v-hasPermi="['system:user:remove']" link type="primary" icon="Delete" @click="handleDelete(scope.row)"></el-button>
+                  <el-button
+                    v-hasPermi="['sys:user:remove', 'system:user:remove']"
+                    link
+                    type="primary"
+                    icon="Delete"
+                    @click="handleDelete(scope.row)"
+                  ></el-button>
                 </el-tooltip>
 
                 <el-tooltip v-if="scope.row.id !== 1" content="重置密码" placement="top">
-                  <el-button v-hasPermi="['system:user:resetPwd']" link type="primary" icon="Key" @click="handleResetPwd(scope.row)"></el-button>
+                  <el-button
+                    v-hasPermi="['sys:user:modify', 'system:user:resetPwd']"
+                    link
+                    type="primary"
+                    icon="Key"
+                    @click="handleResetPwd(scope.row)"
+                  ></el-button>
                 </el-tooltip>
 
                 <el-tooltip content="清除登录锁定" placement="top">
@@ -448,8 +473,8 @@ const getList = async () => {
   loading.value = true;
   const res = await api.listUser(proxy?.addDateRange(queryParams.value, dateRange.value));
   loading.value = false;
-  userList.value = res.rows;
-  total.value = res.total;
+  userList.value = (res.data?.records ?? res.data?.rows ?? res.records ?? res.rows ?? []).map((row) => ({ ...row, status: Number(row.status) }));
+  total.value = res.data?.total ?? res.total ?? 0;
 };
 
 /** 查询部门下拉树结构 */
@@ -505,14 +530,14 @@ const handleDelete = async (row?: UserVO) => {
 };
 
 /** 用户状态修改  */
-const handleStatusChange = async (row: UserVO) => {
-  const text = row.status === '0' ? '启用' : '停用';
+const handleStatusChange = async (row: UserVO, status: number) => {
+  const text = status === 0 ? '启用' : '停用';
   try {
-    await proxy?.$modal.confirm('确认要"' + text + '""' + row.userName + '"用户吗?');
-    await api.changeUserStatus(row.id, String(row.status));
+    await proxy?.$modal.confirm(`确认${text}用户“${row.username}”吗？`);
+    await api.changeStatus(row.id, status);
     proxy?.$modal.msgSuccess(text + '成功');
   } catch (err) {
-    row.status = row.status === '0' ? '1' : '0';
+    row.status = status === 0 ? 1 : 0;
   }
 };
 /** 跳转角色分配 */
@@ -524,12 +549,13 @@ const handleAuthRole = (row: UserVO) => {
 /** 重置密码按钮操作 */
 const handleResetPwd = async (row: UserVO) => {
   const [err, res] = await to(
-    ElMessageBox.prompt('请输入"' + row.userName + '"的新密码', '提示', {
+    ElMessageBox.prompt('请输入"' + row.username + '"的新密码', '提示', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       closeOnClickModal: false,
-      inputPattern: /^.{5,20}$/,
-      inputErrorMessage: '用户密码长度必须介于 5 和 20 之间',
+      inputType: 'password',
+      inputPattern: /^.{6,30}$/,
+      inputErrorMessage: '用户密码长度必须介于 6 和 30 之间',
       inputValidator: (value) => {
         if (/<|>|"|'|\||\\/.test(value)) {
           return '不能包含非法字符：< > " \' \\ |';
@@ -539,7 +565,7 @@ const handleResetPwd = async (row: UserVO) => {
   );
   if (!err && res) {
     await api.resetUserPwd(row.id, res.value);
-    proxy?.$modal.msgSuccess('修改成功，新密码是：' + res.value);
+    proxy?.$modal.msgSuccess('密码重置成功');
   }
 };
 

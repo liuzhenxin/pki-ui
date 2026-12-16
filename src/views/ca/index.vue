@@ -314,7 +314,7 @@ import { useRouter } from 'vue-router';
 import { getCertStatistics, pageCert } from '@/api/ca/cert';
 import { getTenant } from '@/api/system/tenant';
 import { list as listLoginLog } from '@/api/system/loginlog';
-import { list as listOperateLog } from '@/api/system/operlog';
+import { pageCaOperateLogs } from '@/api/ca/operateLog';
 import { useUserStore } from '@/store/modules/user';
 import { X509, ASN1HEX } from 'jsrsasign';
 import { getInitStatus } from '@/api/ca/init';
@@ -507,7 +507,7 @@ const auditEvents = computed(() => {
   }));
   const operateEvents = recentOperateLogs.value.map((item, index) => ({
     key: `operate-${item.id || index}`,
-    title: `${item.moduleName || item.title || '业务操作'} / ${item.name || item.operation || '-'}`,
+    title: `${item.moduleName || '业务操作'} / ${item.name || '-'}`,
     desc: `${item.operator || item.operName || '-'} ${item.uri || item.operUrl || ''}`,
     time: item.createTime || item.operTime,
     icon: 'Tickets',
@@ -657,9 +657,9 @@ const fetchAuditHomeData = async () => {
   }
   const [loginPage, operatePage, failedLoginPage, failedOperatePage] = await Promise.all([
     canViewLoginLog.value ? fetchLogPage(listLoginLog, {}) : Promise.resolve({ records: [], total: 0 }),
-    canViewOperateLog.value ? fetchLogPage(listOperateLog, {}) : Promise.resolve({ records: [], total: 0 }),
+    canViewOperateLog.value ? fetchLogPage(pageCaOperateLogs, {}) : Promise.resolve({ records: [], total: 0 }),
     canViewLoginLog.value ? fetchLogPage(listLoginLog, { status: 1 }) : Promise.resolve({ records: [], total: 0 }),
-    canViewOperateLog.value ? fetchLogPage(listOperateLog, { status: 1 }) : Promise.resolve({ records: [], total: 0 })
+    canViewOperateLog.value ? fetchLogPage(pageCaOperateLogs, { status: 1 }) : Promise.resolve({ records: [], total: 0 })
   ]);
   recentLoginLogs.value = loginPage.records;
   recentOperateLogs.value = operatePage.records;

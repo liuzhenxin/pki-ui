@@ -1,11 +1,13 @@
 <template>
   <div class="ops-page">
+    <CrlAccessPanel v-if="showCrl" @close="showCrl = false" />
     <div class="ops-toolbar">
       <div>
         <h2>业务领域服务</h2>
         <span>根据实际业务领域服务配置展示运行情况 · 最近采集时间：{{ dateTimeText(overview?.collectedAt) }}</span>
       </div>
       <div class="ops-toolbar-actions">
+        <el-button v-hasPermi="['ops:app-service:view']" type="primary" plain @click="showCrl = true">CRL 访问监控</el-button>
         <el-button v-hasPermi="['ops:app-service:edit']" type="primary" plain icon="Setting" @click="openConfig">配置</el-button>
         <el-button type="primary" icon="Refresh" :loading="loading" @click="loadData">刷新</el-button>
       </div>
@@ -178,6 +180,10 @@ import type { FormInstance, FormRules } from 'element-plus';
 import { getAppServiceConfig, getOpsOverview, getOpsServers, saveAppServiceConfig } from '@/api/ops';
 import type { AppServiceConfig, OpsOverview, OpsServer } from '@/api/ops/types';
 import { dateTimeText, dependencyLabel, flattenComponents, statusTagType, statusText } from '@/views/ops/utils';
+
+import CrlAccessPanel from './CrlAccessPanel.vue';
+
+const showCrl = ref(false);
 
 interface AppServiceRow {
   name: string;

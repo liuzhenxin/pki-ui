@@ -30,7 +30,12 @@
       <el-table-column type="selection" width="55" align="center" />
       <el-table-column label="序列号" align="center" prop="serialNumber" width="150" :show-overflow-tooltip="true" resizable />
       <el-table-column label="颁发者" align="center" prop="issuer" min-width="200" :show-overflow-tooltip="true" :resizable="true" />
-      <el-table-column label="主题" align="center" prop="subject" min-width="220" :show-overflow-tooltip="true" :resizable="true" />
+      <el-table-column label="主题" align="center" prop="subject" min-width="220" :show-overflow-tooltip="true" :resizable="true">
+        <template #default="{ row }">
+          <el-tag v-if="issuedCertIds.has(String(row.id))" class="mr-2" type="success" size="small" effect="plain">刚签发</el-tag>
+          {{ row.subject }}
+        </template>
+      </el-table-column>
       <el-table-column label="证书类型" align="center" prop="certType" width="120">
         <template #default="scope">
           <el-tag type="info">{{ getCertTypeLabel(scope.row.certType) }}</el-tag>
@@ -315,7 +320,7 @@
             <div class="form-section" v-if="(issueType !== 'p10' || isSmimeSingleProfile) && issueForm.subjectItems.length > 0">
               <div class="section-title">主体信息 (Subject)</div>
               <div class="subject-scroll-area">
-                <CertSubject v-model="issueForm.subjectItems" propPrefix="subjectItems" />
+                <CertSubject v-model="issueForm.subjectItems" propPrefix="subjectItems" editable-occurrences />
               </div>
             </div>
 
@@ -334,7 +339,7 @@
                   </div>
                   <template v-if="ext.requestable && ext.kind === 'subjectAlternativeName'">
                     <div v-for="(name, nameIndex) in ext.names" :key="`${ext.key}-${nameIndex}`" class="san-row">
-                      <el-select v-model="name.type" placeholder="类型" style="width: 130px">
+                      <el-select v-model="name.type" placeholder="类型" style="width: 150px" @change="name.value = ''">
                         <el-option v-for="mode in ext.modes" :key="mode" :label="getSanModeLabel(mode)" :value="mode" />
                       </el-select>
                       <el-input v-model="name.value" :placeholder="getSanPlaceholder(name.type)" />
@@ -365,6 +370,9 @@
                         {{ usage.label }}
                       </el-checkbox>
                     </el-checkbox-group>
+                    <el-text v-if="dualEncryptionExtensions.clientAuthUnavailable" type="warning">
+                      加密模板未开放客户端身份验证，此用途仅写入签名证书。如需两张证书都包含此用途，请在加密模板中将其设为可选。
+                    </el-text>
                   </template>
                   <template v-else-if="ext.requestable">
                     <div class="generic-ext-row">
@@ -488,9 +496,31 @@
 
             <div v-if="issueType === 'p10' && !isSmimeSingleProfile" class="form-section">
               <div class="section-title">PKCS10 CSR 内容</div>
+              <el-form-item v-if="canSelectSm2KeyEnvelope" label="加密私钥保护格式" label-width="138px">
+                <el-select v-model="issueForm.encryptionKeyFormat" aria-label="加密私钥保护格式">
+                  <el-option label="通用 SM2 数字信封（GM/T 0009-2023）" value="GMT_0009" />
+                  <el-option label="UKey 导入（GM/T 0016-2023，SKF）" value="GMT_0016" />
+                </el-select>
+              </el-form-item>
               <el-form-item :label="certMode === 'dual' ? '签名CSR PEM' : 'CSR PEM'" prop="csr" label-width="0">
                 <el-input v-model="issueForm.csr" type="textarea" :rows="15" placeholder="-----BEGIN CERTIFICATE REQUEST----- ..." />
               </el-form-item>
+              <template v-if="csrSubjectPreview">
+                <el-descriptions v-if="csrSubjectPreview.dcValues" title="CSR 主题中的域名组件（DC）" :column="1" border size="small">
+                  <el-descriptions-item v-for="(value, index) in csrSubjectPreview.dcValues" :key="index" label="DC">
+                    {{ value }}
+                  </el-descriptions-item>
+                  <el-descriptions-item v-if="!csrSubjectPreview.dcValues.length" label="DC">未包含</el-descriptions-item>
+                </el-descriptions>
+                <el-alert
+                  v-if="csrSubjectPreview.error"
+                  class="issue-alert"
+                  type="error"
+                  :title="csrSubjectPreview.error"
+                  show-icon
+                  :closable="false"
+                />
+              </template>
             </div>
           </el-col>
         </el-row>
@@ -836,7 +866,10 @@
         <el-descriptions-item label="生效时间">{{ issueResult.notBefore || '-' }}</el-descriptions-item>
         <el-descriptions-item label="过期时间">{{ issueResult.notAfter || '-' }}</el-descriptions-item>
         <el-descriptions-item v-if="issueResult.keySource" label="密钥来源">{{ issueResult.keySource }}</el-descriptions-item>
-        <el-descriptions-item v-if="issueResult.encryptionPrivateKey" label="加密私钥材料">已返回，可写入 USB Key</el-descriptions-item>
+        <el-descriptions-item v-if="issueResult.envelopeVersion" label="加密私钥保护格式">
+          {{ formatSm2KeyEnvelope(issueResult.envelopeFormat, issueResult.envelopeVersion) }}
+        </el-descriptions-item>
+        <el-descriptions-item v-if="issueResult.encryptionPrivateKey" label="加密私钥材料">可下载保护后的私钥</el-descriptions-item>
       </el-descriptions>
 
       <el-descriptions v-if="issueResult.encryptionCert" class="result-section" :column="2" border>
@@ -895,7 +928,7 @@
           PEM 下载证书链
         </el-button>
         <el-button v-if="issueResult.encryptionPrivateKey" type="warning" plain icon="Download" @click="downloadEncPrivateKey">
-          下载加密私钥 (BASE64)
+          下载加密私钥{{ issueResult.envelopeVersion ? '' : ' (BASE64)' }}
         </el-button>
         <el-button v-if="issueResult.cert && issueResult.encryptionCert" type="warning" icon="Folder" @click="downloadDualCertZip">
           ZIP 打包下载
@@ -912,7 +945,15 @@ import { ArrowDown, MoreFilled, Refresh } from '@element-plus/icons-vue';
 import X509Cert from '@/components/X509Cert/index.vue';
 import SecurityConfirm from '@/components/SecurityConfirm/index.vue';
 import CertSubject, { type SubjectItem, typeMapping, sortSubjectItems } from '@/components/CertSubject/index.vue';
-import { buildCaIssueSubjectItems, formatCaIssueSubject } from '@/utils/ca/issue-subject';
+import {
+  buildCaIssueSubjectItems,
+  formatCaIssueSubject,
+  formatEndEntityIssueSubject,
+  getCaCsrDcLimitMessage,
+  getCaCsrDcValues
+} from '@/utils/ca/issue-subject';
+import { extensionTypeOIDMap, getProfileExtensionType, nameHints, nameOptions, validateName } from '@/utils/ca/profile-extensions';
+import { isGenericSubCaProfile } from '@/utils/ca/profile-subject';
 import {
   pageCert,
   getCert,
@@ -935,10 +976,12 @@ import {
   reissueDualCert,
   suspendDualCert,
   resumeDualCert,
-  revokeDualCert
+  revokeDualCert,
+  type Sm2KeyEnvelopeFormat
 } from '@/api/ca/cert';
 import { listRootCa, getRootCa } from '@/api/ca/root';
 import { listProfile, getProfile } from '@/api/ca/profile';
+import type { ProfileCO } from '@/api/ca/types';
 import { ASN1HEX, X509 } from 'jsrsasign';
 import { parseJson } from '@/utils/json';
 import SKFClient from '@/api/skf/skf_api';
@@ -976,6 +1019,8 @@ const loading = ref(false);
 const showSearch = ref(true);
 const total = ref(0);
 const certList = ref([]);
+const issuedCertIds = ref(new Set<string>());
+let certListRequest = 0;
 const ids = ref<Array<string | number>>([]);
 const single = ref(true);
 const multiple = ref(true);
@@ -1033,15 +1078,16 @@ const clearCertsLoading = ref(false);
 const issueStep = ref('');
 const issueType = ref('key');
 const certMode = ref('single');
+const defaultSm2KeyEnvelopeFormat: Sm2KeyEnvelopeFormat = 'GMT_0009';
+const sm2KeyEnvelopeVersion = 2023;
 const rootList = ref([]);
 const selectedRootAlgo = ref('');
 const isSm2Root = computed(() => (selectedRootAlgo.value || '').toUpperCase().includes('SM2'));
 const isMlDsaRoot = computed(() => normalizeAlgorithmText(selectedRootAlgo.value).includes('MLDSA'));
 const supportsDualRoot = computed(() => isSm2Root.value || isMlDsaRoot.value);
-const singleProfileList = ref<any[]>([]);
-const allProfileList = ref([]);
-const profileLookupList = ref([]);
+const profileLookupList = ref<ProfileCO[]>([]);
 const authorizedProfileIds = ref<Set<string>>(new Set());
+let issueRootRequest = 0;
 const issueProfileInfo = ref<any>(null);
 const certProviders = ref<string[]>([]);
 const certDevices = ref<string[]>([]);
@@ -1050,10 +1096,16 @@ const issueFormRef = ref<FormInstance>();
 let deviceMonitorTimer: ReturnType<typeof setInterval> | null = null;
 let lastDeviceSnapshot = '';
 
-const availableDualEntityProfiles = computed(() => {
-  if (!authorizedProfileIds.value.size) return [];
-  return allProfileList.value.filter((profile: any) => {
-    if (!authorizedProfileIds.value.has(String(profile.id)) || getProfileCertLevel(profile) !== 'DualEntity') return false;
+const authorizedProfiles = computed(() => profileLookupList.value.filter((profile) => authorizedProfileIds.value.has(String(profile.id))));
+const singleProfileList = computed(() =>
+  authorizedProfiles.value.filter((profile) => {
+    const level = getProfileCertLevel(profile);
+    return level !== 'RootCA' && level !== 'DualEntity';
+  })
+);
+const availableDualEntityProfiles = computed(() =>
+  authorizedProfiles.value.filter((profile) => {
+    if (getProfileCertLevel(profile) !== 'DualEntity') return false;
     const dualCert = parseJson(profile?.conf)?.dualCert || {};
     return (
       dualCert.signProfileId &&
@@ -1061,8 +1113,8 @@ const availableDualEntityProfiles = computed(() => {
       authorizedProfileIds.value.has(String(dualCert.signProfileId)) &&
       authorizedProfileIds.value.has(String(dualCert.encProfileId))
     );
-  });
-});
+  })
+);
 
 const selectedDualSignProfile = computed(() => findProfileById(issueForm.value.signProfileId));
 const selectedDualEncProfile = computed(() => findProfileById(issueForm.value.encProfileId));
@@ -1075,6 +1127,9 @@ const isPostQuantumDualSelected = computed(() => {
       profileUsesAlgorithm(selectedDualEncProfile.value, 'MLKEM', '2.16.840.1.101.3.4.4.'))
   );
 });
+const canSelectSm2KeyEnvelope = computed(
+  () => issueType.value === 'p10' && certMode.value === 'dual' && isSm2Root.value && !isPostQuantumDualSelected.value
+);
 const isPostQuantumLifecycle = computed(() => {
   const profile = findProfileById(lifecycleRow.value?.profileId);
   return profileUsesAlgorithm(profile, 'MLDSA', '2.16.840.1.101.3.4.3.') || profileUsesAlgorithm(profile, 'MLKEM', '2.16.840.1.101.3.4.4.');
@@ -1090,14 +1145,11 @@ function isSmimeManagedProfile(profile: any) {
   let hasSmimeCapabilities = false;
   let emailProtectionRequired = false;
   for (const ext of extensions) {
-    const typeName = String(ext?.type?.description || ext?.type || '')
-      .trim()
-      .toLowerCase();
+    const typeName = getProfileExtensionType(ext.type).toLowerCase();
     if (typeName === 'smimecapabilities') {
       hasSmimeCapabilities = true;
     } else if (typeName === 'extendedkeyusage') {
-      const required = Array.isArray(ext?.extendedKeyUsage?.required) ? ext.extendedKeyUsage.required : [];
-      emailProtectionRequired = required.some((usage: any) => String(usage).trim().toLowerCase() === 'emailprotection');
+      emailProtectionRequired = extractUsageRule(ext.extendedKeyUsage, normalizeExtendedKeyUsageValues).required.includes('emailProtection');
     }
   }
   return hasSmimeCapabilities && emailProtectionRequired;
@@ -1182,19 +1234,6 @@ function validateIssueValidity() {
   return true;
 }
 
-function getDualProfileRole(profile: any) {
-  const category = String(profile?.profileCategory || '').toUpperCase();
-  if (category === 'DUAL_SIGN') return 'SIGNING';
-  if (category === 'DUAL_ENC') return 'ENCRYPTION';
-  const conf = parseJson(profile?.conf);
-  return String(conf?.dualCert?.role || '').toUpperCase();
-}
-
-function isDualMemberProfile(profile: any) {
-  const role = getDualProfileRole(profile);
-  return role === 'SIGNING' || role === 'ENCRYPTION';
-}
-
 const keyUsageOptions = [
   { value: 'digitalSignature', label: '数字签名' },
   { value: 'nonRepudiation', label: '不可否认性' },
@@ -1245,6 +1284,7 @@ const data = reactive({
     kmcKeySize: '2048' as string,
     csr: '',
     encCsr: '',
+    encryptionKeyFormat: defaultSm2KeyEnvelopeFormat as Sm2KeyEnvelopeFormat,
     extensionItems: [] as any[],
     signExtensionItems: [] as any[],
     encExtensionItems: [] as any[],
@@ -1388,8 +1428,6 @@ async function loadProfiles() {
   try {
     const res = await listProfile();
     profileLookupList.value = res.data || [];
-    allProfileList.value = profileLookupList.value.filter((p: any) => p.type !== 'RootCA');
-    singleProfileList.value = [];
   } catch (e) {}
 }
 
@@ -1500,26 +1538,26 @@ async function pollUsbKeyDevices() {
   lastDeviceSnapshot = snapshot;
 }
 
-async function handleRootChange(val: any) {
-  if (!val) {
-    singleProfileList.value = [];
-    authorizedProfileIds.value = new Set();
-    issueForm.value.profileId = undefined;
-    issueForm.value.signProfileId = undefined;
-    issueForm.value.encProfileId = undefined;
-    issueForm.value.dualProfileName = undefined;
-    issueForm.value.subjectItems = [];
-    issueForm.value.extensionItems = [];
-    issueForm.value.signExtensionItems = [];
-    issueForm.value.encExtensionItems = [];
-    return;
-  }
+async function handleRootChange(val: string | number | undefined) {
+  const request = ++issueRootRequest;
+  authorizedProfileIds.value = new Set();
+  selectedRootAlgo.value = '';
+  issueProfileInfo.value = null;
+  issueForm.value.profileId = undefined;
+  issueForm.value.signProfileId = undefined;
+  issueForm.value.encProfileId = undefined;
+  issueForm.value.dualProfileName = undefined;
+  issueForm.value.subjectItems = [];
+  issueForm.value.extensionItems = [];
+  issueForm.value.signExtensionItems = [];
+  issueForm.value.encExtensionItems = [];
+  if (!val) return;
+
   try {
     const res = await getRootCa(val);
+    if (request !== issueRootRequest) return;
     const authorizedIds = res.data.profileIds || [];
     authorizedProfileIds.value = new Set(authorizedIds.map((authId: any) => String(authId)));
-    const authorizedProfiles = allProfileList.value.filter((p: any) => authorizedProfileIds.value.has(String(p.id)));
-    singleProfileList.value = authorizedProfiles.filter((p: any) => getProfileCertLevel(p) !== 'DualEntity' && !isDualMemberProfile(p));
     // 从 signerConf 中提取算法类型
     try {
       const raw = res.data.signerConf || '';
@@ -1542,12 +1580,6 @@ async function handleRootChange(val: any) {
       certMode.value = 'single';
       ElMessage.warning('当前根证书不是 SM2 或 ML-DSA 算法，双证书功能不可用');
     }
-    issueForm.value.profileId = undefined;
-    issueForm.value.signProfileId = undefined;
-    issueForm.value.encProfileId = undefined;
-    issueForm.value.dualProfileName = undefined;
-    issueForm.value.subjectItems = [];
-    issueForm.value.extensionItems = [];
   } catch (e) {}
 }
 
@@ -1558,11 +1590,13 @@ async function handleProfileChange(val: any) {
   if (!val) return;
   try {
     const res = await getProfile(val);
+    const activeProfileId = certMode.value === 'dual' ? issueForm.value.signProfileId : issueForm.value.profileId;
+    if (String(activeProfileId) !== String(val)) return;
     issueProfileInfo.value = res.data || null;
     const conf = parseJson(res.data.conf);
     const smimeSingle = certMode.value === 'single' && isSmimeManagedProfile(res.data);
     if ((issueType.value !== 'p10' || smimeSingle) && conf && conf.subject) {
-      issueForm.value.subjectItems = buildCaIssueSubjectItems(conf.subject);
+      issueForm.value.subjectItems = buildCaIssueSubjectItems(conf.subject, certMode.value === 'single' && isGenericSubCaProfile(res.data, conf));
     }
     issueForm.value.extensionItems = buildIssueExtensionItems(conf?.extensions || []);
     // S/MIME 单证：只走 KMC（RSA 2048/4096）+ 上传封装CSR，切换到上传模式并清空旧 CSR。
@@ -1606,6 +1640,8 @@ function openIssueDialog() {
 async function handleDualProfileChange(profileId: string | number | undefined) {
   issueForm.value.signProfileId = undefined;
   issueForm.value.encProfileId = undefined;
+  issueForm.value.signExtensionItems = [];
+  issueForm.value.encExtensionItems = [];
   issueForm.value.subjectItems = [];
   issueForm.value.extensionItems = [];
   issueProfileInfo.value = null;
@@ -1618,12 +1654,14 @@ async function handleDualProfileChange(profileId: string | number | undefined) {
     return;
   }
   issueForm.value.signProfileId = dualCert.signProfileId;
-  issueForm.value.encProfileId = dualCert.encProfileId;
   await handleProfileChange(dualCert.signProfileId);
+  if (issueForm.value.profileId !== profileId || !issueProfileInfo.value) return;
   issueForm.value.signExtensionItems = issueForm.value.extensionItems;
   const encProfileResult = await getProfile(dualCert.encProfileId);
+  if (issueForm.value.profileId !== profileId) return;
   const encProfileConf = parseJson(encProfileResult.data?.conf);
   issueForm.value.encExtensionItems = buildIssueExtensionItems(encProfileConf?.extensions || []);
+  issueForm.value.encProfileId = dualCert.encProfileId;
   issueProfileInfo.value = profile;
   if (isPostQuantumDualSelected.value) {
     issueType.value = 'p10';
@@ -1638,6 +1676,11 @@ function handleIssueTypeChange(type: string | number | boolean) {
   if (String(type) === 'key' && isPostQuantumDualSelected.value) {
     issueType.value = 'p10';
     ElMessage.warning('抗量子双证书不支持USBKey存储方式');
+    return;
+  }
+  if (type === 'p10' && certMode.value === 'dual') {
+    stopDeviceMonitoring();
+    issueStep.value = '';
     return;
   }
   prepareIssueFormForType(String(type));
@@ -1660,8 +1703,9 @@ function handleCertModeChange(mode: string | number | boolean) {
 }
 
 function resetIssueForm() {
-  singleProfileList.value = [];
+  issueRootRequest++;
   authorizedProfileIds.value = new Set();
+  selectedRootAlgo.value = '';
   issueForm.value = {
     rootId: undefined,
     profileId: undefined,
@@ -1678,6 +1722,7 @@ function resetIssueForm() {
     kmcKeySize: '2048',
     csr: '',
     encCsr: '',
+    encryptionKeyFormat: defaultSm2KeyEnvelopeFormat,
     extensionItems: [],
     signExtensionItems: [],
     encExtensionItems: [],
@@ -1700,6 +1745,23 @@ function pemToBase64(pem: string) {
     .replace(/-----END[^-]+-----/g, '')
     .replace(/\s+/g, '');
 }
+
+const csrSubjectPreview = computed(() => {
+  if (issueType.value !== 'p10' || isSmimeSingleProfile.value || !issueForm.value.csr.trim()) return null;
+
+  let dcValues: string[];
+  try {
+    dcValues = getCaCsrDcValues(pemToBase64(issueForm.value.csr));
+  } catch {
+    return { dcValues: null, error: '无法读取 CSR 主题，请检查 PKCS#10 CSR 内容' };
+  }
+  const profiles =
+    certMode.value === 'dual'
+      ? [selectedDualSignProfile.value, selectedDualEncProfile.value]
+      : [issueProfileInfo.value || findProfileById(issueForm.value.profileId)];
+  const subjects = profiles.map((profile) => parseJson(profile?.conf)?.subject);
+  return { dcValues, error: getCaCsrDcLimitMessage(dcValues.length, subjects) };
+});
 
 function compactLifecyclePayload(payload: Record<string, any>) {
   return Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined && value !== null && value !== ''));
@@ -1728,16 +1790,9 @@ async function showIssueValidationFailed() {
 
 function getExtensionTypeMeta(ext: any) {
   const type = ext?.type;
-  if (typeof type === 'object') {
-    return {
-      oid: type.oid || '',
-      description: type.description || type.name || type.oid || ''
-    };
-  }
-  return {
-    oid: '',
-    description: String(type || '')
-  };
+  const key = getProfileExtensionType(type);
+  if (extensionTypeOIDMap[key]) return { oid: extensionTypeOIDMap[key].oid, description: key };
+  return { oid: type?.oid || '', description: type?.description || type?.name || key };
 }
 
 function normalizeExtensionKey(description: string) {
@@ -1753,6 +1808,11 @@ function getExtensionLabel(ext: any) {
     extendedkeyusage: '增强密钥用法',
     basicconstraints: '基本约束',
     certificatepolicies: '证书策略',
+    issueralternativename: '颁发者备用名称',
+    authorityinfoaccess: '授权信息访问',
+    nameconstraints: '名称约束',
+    tlsfeature: 'TLS 功能',
+    smimecapabilities: 'S/MIME 能力',
     subjectinfoaccess: '主体信息访问'
   };
   return labels[key] || meta.description || meta.oid || '扩展信息';
@@ -1763,8 +1823,10 @@ function buildIssueExtensionItems(extensions: any[]) {
     const meta = getExtensionTypeMeta(ext);
     const key = normalizeExtensionKey(meta.description);
     const modes = ext?.subjectAltName?.modes?.length ? ext.subjectAltName.modes : ['DNSName'];
-    const requestable = ext?.inRequest === 'required' || ext?.inRequest === 'optional' || (ext?.required && ext?.subjectAltName);
-    const required = requestable && (ext.inRequest === 'required' || !!ext.required);
+    const requestable =
+      !ext.constant &&
+      (ext?.inRequest === 'required' || ext?.inRequest === 'optional' || (ext.inRequest == null && !!ext?.required && !!ext?.subjectAltName));
+    const required = requestable && (ext.inRequest === 'required' || (ext.inRequest == null && !!ext.required));
     if (key === 'subjectalternativename') {
       return {
         key: `${meta.oid || meta.description || 'san'}-${index}`,
@@ -1789,7 +1851,7 @@ function buildIssueExtensionItems(extensions: any[]) {
         oid: meta.oid,
         description: meta.description,
         critical: !!ext.critical,
-        required: required || usageRule.required.length > 0,
+        required,
         requiredUsages: usageRule.required,
         allowedUsages: usageRule.allowed,
         usages: [...usageRule.required]
@@ -1805,7 +1867,7 @@ function buildIssueExtensionItems(extensions: any[]) {
         oid: meta.oid,
         description: meta.description,
         critical: !!ext.critical,
-        required: required || usageRule.required.length > 0,
+        required,
         requiredUsages: usageRule.required,
         allowedUsages: usageRule.allowed,
         usages: [...usageRule.required]
@@ -1815,7 +1877,7 @@ function buildIssueExtensionItems(extensions: any[]) {
       key: `${meta.oid || meta.description || 'ext'}-${index}`,
       kind: 'generic',
       requestable,
-      valueType: 'string',
+      valueType: ['2.5.29.30', '1.3.6.1.5.5.7.1.11'].includes(meta.oid) ? 'json' : 'string',
       label: getExtensionLabel(ext),
       oid: meta.oid,
       description: meta.description,
@@ -1909,25 +1971,13 @@ function normalizeExtendedKeyUsageValues(usages: any[]) {
 }
 
 function getSanModeLabel(mode: string) {
-  const labels: Record<string, string> = {
-    DNSName: 'DNS名称',
-    dNSName: 'DNS名称',
-    IPAddress: 'IP地址',
-    iPAddress: 'IP地址',
-    rfc822Name: '邮箱',
-    RFC822Name: '邮箱',
-    uniformResourceIdentifier: 'URI',
-    directoryName: '目录名',
-    registeredID: '注册ID'
-  };
-  return labels[mode] || mode;
+  return nameOptions.find((item) => item.value.toLowerCase() === mode.toLowerCase())?.label ?? mode;
 }
 
 function getSanPlaceholder(mode: string) {
-  if (mode === 'IPAddress' || mode === 'iPAddress') return '例如：192.168.1.10';
-  if (mode === 'rfc822Name' || mode === 'RFC822Name') return '例如：user@example.com';
-  if (mode === 'uniformResourceIdentifier') return '例如：https://example.com';
-  return '例如：www.example.com';
+  if (mode.toLowerCase().startsWith('othername:')) return '请输入该 OID 对应的文本';
+  const key = nameOptions.find((item) => item.value.toLowerCase() === mode.toLowerCase())?.value || mode;
+  return nameHints[key] || '请输入备用名称';
 }
 
 function addSanName(extIndex: number) {
@@ -1941,6 +1991,22 @@ function removeSanName(extIndex: number, nameIndex: number) {
   if (!ext || ext.names.length <= 1) return;
   ext.names.splice(nameIndex, 1);
 }
+
+const dualEncryptionExtensions = computed(() => {
+  const { signExtensionItems, encExtensionItems: items, encProfileId } = issueForm.value;
+  if (certMode.value !== 'dual' || !encProfileId || !isSm2Root.value || isPostQuantumDualSelected.value) return { items };
+
+  const signing = signExtensionItems.find((ext) => ext.kind === 'extendedKeyUsage' && ext.requestable);
+  if (!signing?.usages.includes('clientAuth') || signing.requiredUsages.includes('clientAuth')) return { items };
+
+  // 仅同步用户勾选的客户端认证，保留加密模板自身的必选用途和密钥用法。
+  const encryption = items.find((ext) => ext.kind === 'extendedKeyUsage');
+  if (encryption?.requiredUsages.includes('clientAuth')) return { items };
+  if (!encryption?.requestable || !encryption.allowedUsages.includes('clientAuth')) return { items, clientAuthUnavailable: true };
+  return {
+    items: items.map((ext) => (ext === encryption ? { ...ext, usages: [...ext.usages, 'clientAuth'] } : ext))
+  };
+});
 
 function buildIssueExtensionsPayload(items?: any[]) {
   const extensionItems = items || issueForm.value.extensionItems || [];
@@ -1978,6 +2044,8 @@ function buildIssueExtensionsPayload(items?: any[]) {
       }
       if (ext.value == null || ext.value === '') return null;
       const value: any = encodeGenericValue(ext.valueType, ext.value);
+      if (ext.oid === '2.5.29.30') return { type: { oid: ext.oid }, critical: ext.critical, nameConstraints: value };
+      if (ext.oid === '1.3.6.1.5.5.7.1.11') return { type: { oid: ext.oid }, critical: ext.critical, subjectInfoAccess: value };
       return {
         type: { oid: ext.oid, description: ext.description },
         critical: ext.critical,
@@ -2025,6 +2093,16 @@ function encodeGenericValue(valueType: string, raw: any): any {
 function validateIssueExtensions() {
   for (const ext of issueForm.value.extensionItems || []) {
     if (!ext.requestable) continue;
+    if (ext.kind === 'subjectAlternativeName') {
+      for (const name of ext.names || []) {
+        if (!name.value?.trim()) continue;
+        const error = validateName({ type: name.type, value: name.value.trim() });
+        if (error) {
+          ElMessage.warning(error);
+          return false;
+        }
+      }
+    }
     if (!ext.required) continue;
     if (ext.kind === 'subjectAlternativeName') {
       const hasValue = (ext.names || []).some((name: any) => name.value && String(name.value).trim());
@@ -2175,6 +2253,19 @@ function showIssueResult(result: any, options: any = {}) {
   issueResultOpen.value = true;
 }
 
+function buildIssueSubject() {
+  const profile = issueProfileInfo.value;
+  const conf = parseJson(profile?.conf);
+  const single = certMode.value === 'single';
+  const fixedSubject = single
+    ? conf?.subjectExactDn?.trim()
+    : [selectedDualSignProfile.value, selectedDualEncProfile.value].some((member) => parseJson(member?.conf)?.subjectExactDn?.trim());
+  const items = issueForm.value.subjectItems;
+  return ['EndEntity', 'DualEntity'].includes(getProfileCertLevel(profile)) && !fixedSubject
+    ? formatEndEntityIssueSubject(items)
+    : formatCaIssueSubject(items, single && isGenericSubCaProfile(profile, conf));
+}
+
 async function submitIssue() {
   issueFormRef.value?.validate(async (valid) => {
     if (!valid) {
@@ -2190,6 +2281,10 @@ async function submitIssue() {
         ElMessage.warning('抗量子双证书不支持USBKey存储方式');
         return;
       }
+      if (csrSubjectPreview.value?.error) {
+        ElMessage.warning(csrSubjectPreview.value.error);
+        return;
+      }
       if (!validateIssueExtensions()) {
         return;
       }
@@ -2200,13 +2295,10 @@ async function submitIssue() {
       let skf: any = null;
       let attemptedKmcSingleEncryption = false;
       try {
-        const appPath = `${issueForm.value.provider}/${issueForm.value.device}/${issueForm.value.appName}`;
-        const subject = formatCaIssueSubject(issueForm.value.subjectItems);
+        const subject = issueType.value === 'key' || isSmimeSingleProfile.value ? buildIssueSubject() : '';
 
         if (issueType.value === 'key' && !isSmimeSingleProfile.value) {
           skf = await getSkfClient();
-          setIssueStep('正在验证 USB Key PIN...');
-          await withTimeout(skf.checkPIN(appPath, issueForm.value.pin), 15000, '验证 PIN 超时');
         }
 
         if (isSmimeSingleProfile.value) {
@@ -2248,8 +2340,6 @@ async function submitIssue() {
             operationHint:
               '证书私钥由 KMC 生成并永久托管（可恢复）。信封材料 encryptedPrivateKey / wrapKey 已随结果返回：请用封装CSR对应的客户端临时私钥经 SKF_ImportRSAKeyPair 解封并安装到 USB Key（导入完成前请保留临时私钥）。'
           });
-          issueOpen.value = false;
-          getList();
         } else if (issueType.value === 'key' && certMode.value === 'single') {
           const kmcEncryption = shouldUseKmcSingleEncryption();
           attemptedKmcSingleEncryption = kmcEncryption;
@@ -2266,7 +2356,8 @@ async function submitIssue() {
                 subject,
                 kmcKey.algorithm === 'RSA' ? 'RSA' : 'SM2',
                 kmcKey.algorithm === 'RSA' ? kmcKey.keySize : 256,
-                issueForm.value.containerName
+                issueForm.value.containerName,
+                issueForm.value.pin
               ),
               30000,
               '生成封装 CSR 超时'
@@ -2294,7 +2385,8 @@ async function submitIssue() {
                 subject,
                 'SM2',
                 256,
-                issueForm.value.containerName
+                issueForm.value.containerName,
+                issueForm.value.pin
               ),
               30000,
               '生成 CSR 超时'
@@ -2325,7 +2417,8 @@ async function submitIssue() {
                   kmcKey.algorithm === 'RSA' ? 'RSA' : 'SM2',
                   res.data.encryptionPrivateKey,
                   res.data.wrapKey || '',
-                  kmcKey.algorithm === 'RSA' ? res.data.symmetricMode || 'ECB' : 'ECB'
+                  kmcKey.algorithm === 'RSA' ? res.data.symmetricMode || 'ECB' : 'ECB',
+                  issueForm.value.pin
                 ),
                 30000,
                 '写入 KMC 加密密钥对超时'
@@ -2339,7 +2432,8 @@ async function submitIssue() {
                 issueForm.value.appName,
                 issueForm.value.containerName,
                 !kmcEncryption,
-                res.data.cert
+                res.data.cert,
+                issueForm.value.pin
               ),
               30000,
               '写入 USB Key 证书超时'
@@ -2362,7 +2456,8 @@ async function submitIssue() {
               subject,
               'SM2',
               256,
-              issueForm.value.containerName
+              issueForm.value.containerName,
+              issueForm.value.pin
             ),
             30000,
             '生成签名 CSR 超时'
@@ -2379,7 +2474,7 @@ async function submitIssue() {
             notAfter: issueForm.value.notAfter,
             extensions: buildIssueExtensionsPayload(issueForm.value.signExtensionItems),
             signExtensions: buildIssueExtensionsPayload(issueForm.value.signExtensionItems),
-            encExtensions: buildIssueExtensionsPayload(issueForm.value.encExtensionItems)
+            encExtensions: buildIssueExtensionsPayload(dualEncryptionExtensions.value.items)
           });
 
           if (res.data && res.data.cert && res.data.encryptionCert) {
@@ -2394,7 +2489,8 @@ async function submitIssue() {
                 issueForm.value.appName,
                 issueForm.value.containerName,
                 true,
-                res.data.cert
+                res.data.cert,
+                issueForm.value.pin
               ),
               30000,
               '写入签名证书超时'
@@ -2408,7 +2504,9 @@ async function submitIssue() {
                 issueForm.value.containerName,
                 'SM2',
                 res.data.encryptionPrivateKey,
-                res.data.wrapKey || ''
+                res.data.wrapKey || '',
+                'ECB',
+                issueForm.value.pin
               ),
               30000,
               '写入 KMC 加密密钥对超时'
@@ -2421,7 +2519,8 @@ async function submitIssue() {
                 issueForm.value.appName,
                 issueForm.value.containerName,
                 false,
-                res.data.encryptionCert
+                res.data.encryptionCert,
+                issueForm.value.pin
               ),
               30000,
               '写入加密证书超时'
@@ -2438,22 +2537,28 @@ async function submitIssue() {
         } else if (issueType.value === 'p10' && certMode.value === 'dual') {
           // p10 双证书
           const signCsrBase64 = pemToBase64(issueForm.value.csr);
-          const payload: any = {
+          const encryptionKeyFormat = canSelectSm2KeyEnvelope.value ? issueForm.value.encryptionKeyFormat : undefined;
+          const payload = {
             rootId: issueForm.value.rootId,
             signProfileId: issueForm.value.signProfileId,
             encProfileId: issueForm.value.encProfileId,
             signCsrBase64,
             keyGenStrategy: 'KMC',
             storageType: isPostQuantumDualSelected.value ? 'SOFTWARE_KEYSTORE' : 'FILE',
+            encryptionKeyFormat,
             notBefore: issueForm.value.notBefore,
             notAfter: issueForm.value.notAfter,
             extensions: buildIssueExtensionsPayload(issueForm.value.signExtensionItems),
             signExtensions: buildIssueExtensionsPayload(issueForm.value.signExtensionItems),
-            encExtensions: buildIssueExtensionsPayload(issueForm.value.encExtensionItems)
+            encExtensions: buildIssueExtensionsPayload(dualEncryptionExtensions.value.items)
           };
           setIssueStep('正在提交签名 CSR，KMC 将自动生成加密密钥对...');
           const res = await issueDualCert(payload);
           if (res.data && res.data.cert && res.data.encryptionCert) {
+            const hasRequestedEnvelope =
+              res.data.envelopeVersion === sm2KeyEnvelopeVersion &&
+              res.data.envelopeFormat === encryptionKeyFormat &&
+              !!res.data.encryptionPrivateKey;
             ElMessage.success('双证书签发成功');
             ElMessage.info(
               isPostQuantumDualSelected.value
@@ -2463,7 +2568,11 @@ async function submitIssue() {
             showIssueResult(res.data, {
               primaryCertLabel: '签名证书',
               encryptionCertLabel: '加密证书',
-              keySource: 'KMC'
+              keySource: 'KMC',
+              operationHint:
+                encryptionKeyFormat && !hasRequestedEnvelope
+                  ? `双证书已签发，CA 服务未返回所选的 ${formatSm2KeyEnvelope(encryptionKeyFormat, sm2KeyEnvelopeVersion)} 加密私钥保护格式。`
+                  : undefined
             });
           } else {
             throw new Error(res.msg || '后端签发双证书结果不完整');
@@ -2490,7 +2599,8 @@ async function submitIssue() {
         }
 
         issueOpen.value = false;
-        getList();
+        issuedCertIds.value = new Set([issueResult.value.certId, issueResult.value.encryptionCertId].filter((id) => id != null).map(String));
+        resetQuery();
       } catch (e: any) {
         const errorMsg = e?.message || (typeof e === 'string' ? e : '操作失败');
         ElMessage.error('签发失败: ' + errorMsg);
@@ -2667,34 +2777,50 @@ function pemToDer(pem: string): Uint8Array {
   return bytes;
 }
 
+function formatSm2KeyEnvelope(format: string, version: number) {
+  const standard = format === 'GMT_0009' ? 'GM/T 0009' : format === 'GMT_0016' ? 'GM/T 0016' : format;
+  return `${standard}-${version}`;
+}
+
+function getEncryptionKeyFile() {
+  const { encryptionPrivateKey, envelopeFormat, envelopeVersion } = issueResult.value;
+  if (!encryptionPrivateKey) return;
+  if (envelopeVersion === sm2KeyEnvelopeVersion && (envelopeFormat === 'GMT_0009' || envelopeFormat === 'GMT_0016')) {
+    const name = envelopeFormat === 'GMT_0009' ? 'enc.gmt0009.der' : 'enc.gmt0016.blob';
+    const content = Uint8Array.from(atob(encryptionPrivateKey), (char) => char.charCodeAt(0));
+    return { name, content };
+  }
+  return { name: 'enc.key', content: encryptionPrivateKey as string };
+}
+
 function downloadEncPrivateKey() {
-  const key = issueResult.value.encryptionPrivateKey;
-  if (!key) return;
-  const blob = new Blob([key], { type: 'application/octet-stream' });
+  const file = getEncryptionKeyFile();
+  if (!file) return;
+  const blob = new Blob([file.content], { type: 'application/octet-stream' });
   const link = document.createElement('a');
   link.href = window.URL.createObjectURL(blob);
-  link.download = `${issueResult.value.encryptionSerialNumber || 'enc'}_enc.key`;
+  link.download = `${issueResult.value.encryptionSerialNumber || 'enc'}_${file.name}`;
   link.click();
 }
 
 function downloadDualCertZip() {
   const cert = issueResult.value.cert;
   const encCert = issueResult.value.encryptionCert;
-  const encKey = issueResult.value.encryptionPrivateKey;
   if (!cert || !encCert) {
     ElMessage.error('缺少双证书，无法生成 ZIP 包');
     return;
   }
   const subject = (issueResult.value.subject || 'cert').replace(/[\\/:*?"<>|]/g, '_');
-  const files = [
+  const files: { name: string; content: string | Uint8Array<ArrayBuffer> }[] = [
     { name: 'sign.crt', content: cert },
     { name: 'enc.crt', content: encCert }
   ];
   if (issueResult.value.certificateChain) {
     files.push({ name: 'chain.pem', content: issueResult.value.certificateChain });
   }
-  if (encKey) {
-    files.push({ name: 'enc.key', content: encKey });
+  const encryptionKeyFile = getEncryptionKeyFile();
+  if (encryptionKeyFile) {
+    files.push(encryptionKeyFile);
   }
   const zipBlob = createZip(files);
   const link = document.createElement('a');
@@ -2704,14 +2830,14 @@ function downloadDualCertZip() {
   ElMessage.success('ZIP 包下载已开始');
 }
 
-function createZip(files: { name: string; content: string }[]): Blob {
+function createZip(files: { name: string; content: string | Uint8Array<ArrayBuffer> }[]): Blob {
   const encoder = new TextEncoder();
   const localHeaders: Uint8Array[] = [];
   const centralDir: Uint8Array[] = [];
   let offset = 0;
 
   for (const file of files) {
-    const data = encoder.encode(file.content);
+    const data = typeof file.content === 'string' ? encoder.encode(file.content) : file.content;
     const nameBytes = encoder.encode(file.name);
     const crc = crc32(data);
 
@@ -3386,7 +3512,6 @@ async function generateLifecycleUsbKeyCsr(subject: string, timeoutMessage: strin
     String(lifecycleKeyType.value || '')
       .toUpperCase()
       .includes('RSA');
-  await skf.checkPIN(`${lifecycleForm.provider}/${lifecycleForm.device}/${lifecycleForm.appName}`, lifecycleForm.pin);
   const p10Res = await withTimeout<{ pem: string }>(
     skf.createPKCS10(
       lifecycleForm.provider,
@@ -3395,7 +3520,8 @@ async function generateLifecycleUsbKeyCsr(subject: string, timeoutMessage: strin
       subject,
       useRsa ? 'RSA' : 'SM2',
       useRsa ? 2048 : 256,
-      lifecycleForm.containerName
+      lifecycleForm.containerName,
+      lifecycleForm.pin
     ),
     30000,
     timeoutMessage
@@ -3417,7 +3543,7 @@ async function cleanupUnusedLifecycleContainer() {
     const skf = await getSkfClient();
     const containers = await skf.enumContainer(lifecycleForm.provider, lifecycleForm.device, lifecycleForm.appName);
     if (Array.isArray(containers) && containers.includes(lifecycleForm.containerName)) {
-      await skf.deleteContainer(lifecycleForm.provider, lifecycleForm.device, lifecycleForm.appName, lifecycleForm.containerName);
+      await skf.deleteContainer(lifecycleForm.provider, lifecycleForm.device, lifecycleForm.appName, lifecycleForm.containerName, lifecycleForm.pin);
     }
   } catch (_) {
     // 清理失败不覆盖原始业务错误，下一次提交会自动换用新容器。
@@ -3428,10 +3554,8 @@ async function writeLifecycleCertToUsbKey(certPem: string, isSigning: boolean, t
   const skf = await getSkfClient();
   const { pin } = lifecycleForm;
   const { provider, device, appName, containerName } = target || lifecycleForm;
-  const appPath = `${provider}/${device}/${appName}`;
-  await skf.checkPIN(appPath, pin);
   // 续期复用原密钥对，新证书公钥与容器内密钥匹配，直接导入覆盖旧证书
-  await skf.importCertificate(provider, device, appName, containerName, isSigning, certPem);
+  await skf.importCertificate(provider, device, appName, containerName, isSigning, certPem, pin);
 }
 
 async function importLifecycleEncryptionKeyPair(encryptedPrivateKey: string, target?: UsbKeyCertTarget, wrapKey = '', symmetricMode = 'ECB') {
@@ -3441,10 +3565,9 @@ async function importLifecycleEncryptionKeyPair(encryptedPrivateKey: string, tar
   const skf = await getSkfClient();
   const { pin } = lifecycleForm;
   const { provider, device, appName, containerName } = target || lifecycleForm;
-  await skf.checkPIN(`${provider}/${device}/${appName}`, pin);
   const alg = wrapKey ? 'RSA' : 'SM2';
   await withTimeout(
-    skf.importKeyPair(provider, device, appName, containerName, alg, encryptedPrivateKey, wrapKey || '', wrapKey ? symmetricMode : 'ECB'),
+    skf.importKeyPair(provider, device, appName, containerName, alg, encryptedPrivateKey, wrapKey || '', wrapKey ? symmetricMode : 'ECB', pin),
     30000,
     '写入 KMC 加密密钥对超时'
   );
@@ -3522,6 +3645,7 @@ async function verifyLifecycleSingleUsbKeyInstall(certPem: string, isSigning: bo
   if (!digest?.base64) {
     throw new Error('USBKey SM3 摘要计算失败');
   }
+  await skf.checkPIN(`${expectedTarget.provider}/${expectedTarget.device}/${expectedTarget.appName}`, lifecycleForm.pin);
   const signatureDerBase64 = await skf.signData(certRecord.key, digest.base64);
   const verified = await skf.eccVerify(
     expectedTarget.provider,
@@ -3899,6 +4023,7 @@ function formatDn(value?: string) {
 }
 
 async function getList() {
+  const request = ++certListRequest;
   loading.value = true;
   try {
     const pageNum = Number(queryParams.value.pageNum) || 1;
@@ -3909,6 +4034,7 @@ async function getList() {
       pageSize,
       pageIndex: (pageNum - 1) * pageSize
     });
+    if (request !== certListRequest) return;
     const rawList = res.data?.rows || res.data?.records || [];
     total.value = Number(res.data?.total) || 0;
     certList.value = rawList.map((item: any) => {
@@ -3923,9 +4049,9 @@ async function getList() {
       };
     });
   } catch (error: any) {
-    ElMessage.error('获取列表失败');
+    if (request === certListRequest) ElMessage.error('获取列表失败');
   } finally {
-    loading.value = false;
+    if (request === certListRequest) loading.value = false;
   }
 }
 

@@ -14,6 +14,20 @@
         <template v-else>
           <el-input v-model="item.value" :placeholder="`请输入${getFieldMeta(item).label}`" clearable />
         </template>
+        <div v-if="occurrenceControls[index]" class="occurrence-controls">
+          <el-button
+            v-if="occurrenceControls[index].showAdd"
+            link
+            type="primary"
+            :disabled="!occurrenceControls[index].canAdd"
+            @click="addOccurrence(index)"
+          >
+            添加 {{ getOccurrenceLabel(item) }}
+          </el-button>
+          <el-button v-if="occurrenceControls[index].canRemove" link @click="removeOccurrence(index)">
+            删除此 {{ getOccurrenceLabel(item) }}
+          </el-button>
+        </div>
       </el-form-item>
     </template>
   </div>
@@ -85,6 +99,7 @@ import { computed } from 'vue';
 const props = defineProps<{
   modelValue: Array<SubjectItem>;
   propPrefix?: string;
+  editableOccurrences?: boolean;
 }>();
 
 const emit = defineEmits(['update:modelValue']);
@@ -92,6 +107,50 @@ const emit = defineEmits(['update:modelValue']);
 const getFieldMeta = ({ type, label }: SubjectItem) => {
   return typeMapping[type] || { label: label || type, key: type.toUpperCase() };
 };
+
+function getOccurrenceLabel(item: SubjectItem) {
+  return typeMapping[item.type]?.key || getFieldMeta(item).label;
+}
+
+const occurrenceControls = computed(() => {
+  const controls: Record<number, { showAdd: boolean; canAdd: boolean; canRemove: boolean }> = {};
+  if (!props.editableOccurrences) return controls;
+
+  const indexesByType = new Map<string, number[]>();
+  props.modelValue.forEach((item, index) => {
+    const indexes = indexesByType.get(item.type) ?? [];
+    indexes.push(index);
+    indexesByType.set(item.type, indexes);
+  });
+
+  for (const indexes of indexesByType.values()) {
+    const field = props.modelValue[indexes[0]];
+    const initialCount = Math.max(1, field.minOccurs ?? 1);
+    const max = field.maxOccurs ?? initialCount;
+    if (max <= initialCount) continue;
+
+    indexes.forEach((index, position) => {
+      const showAdd = position === indexes.length - 1;
+      controls[index] = { showAdd, canAdd: showAdd && indexes.length < max, canRemove: position >= initialCount };
+    });
+  }
+  return controls;
+});
+
+function addOccurrence(index: number) {
+  if (!occurrenceControls.value[index]?.canAdd) return;
+  const items = [...props.modelValue];
+  items.splice(index + 1, 0, { ...items[index], minOccurs: 0, value: '' });
+  emit('update:modelValue', items);
+}
+
+function removeOccurrence(index: number) {
+  if (!occurrenceControls.value[index]?.canRemove) return;
+  emit(
+    'update:modelValue',
+    props.modelValue.filter((_, position) => position !== index)
+  );
+}
 
 const getRules = (item: SubjectItem) => {
   const rules: any[] = [];
@@ -159,5 +218,10 @@ const getRules = (item: SubjectItem) => {
 <style scoped>
 .cert-subject-container {
   width: 100%;
+}
+
+.occurrence-controls {
+  display: flex;
+  gap: 12px;
 }
 </style>

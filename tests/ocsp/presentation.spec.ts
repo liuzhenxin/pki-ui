@@ -20,6 +20,7 @@ describe('certificate time metadata', () => {
   it('preserves unknown signing backends and status codes', () => {
     expect(signerTypeLabel('SDF')).toBe('SDF 硬件签名');
     expect(signerTypeLabel('CUSTOM')).toBe('CUSTOM');
+    expect(responderStatusLabel('UNBOUND')).toBe('待关联 CA');
     expect(responderStatusLabel('ACTIVE')).toBe('已启用');
     expect(responderStatusLabel('CUSTOM')).toBe('CUSTOM');
   });

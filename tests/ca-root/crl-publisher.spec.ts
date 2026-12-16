@@ -131,6 +131,13 @@ test('publisher policies preserve an existing database mapping and target one pu
   await page.getByRole('option', { name: '数据库', exact: true }).click();
   await expect(add.getByText('删除发布目标中匹配的证书', { exact: true })).toBeVisible();
   await expect(add.getByText('全部证书', { exact: true }).locator('..')).toHaveClass(/is-checked/);
+  await add.getByText('OCSP 专用状态表', { exact: true }).click();
+  await expect(add.getByPlaceholder('cert_records')).toHaveValue('ocsp_pub_cert_status');
+  await expect(add.getByText('仅加密证书', { exact: true })).toHaveCount(0);
+  await expect(add.getByText('删除发布目标中匹配的证书', { exact: true })).toHaveCount(0);
+  await add.getByText('通用发布表', { exact: true }).click();
+  await expect(add.getByPlaceholder('cert_records')).toHaveValue('');
+  await expect(add.getByText('仅加密证书', { exact: true })).toBeVisible();
 });
 
 test('requires disabling before deleting, previews impact and never requests external cleanup', async ({ page }) => {

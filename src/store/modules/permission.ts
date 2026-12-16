@@ -61,9 +61,9 @@ export const usePermissionStore = defineStore('permission', () => {
     }
     const res = await getRouters({ types: ['M', 'C'] });
     const { data } = res;
-    const sdata = removeRetiredKmcRoutes(JSON.parse(JSON.stringify(data)));
-    const rdata = removeRetiredKmcRoutes(JSON.parse(JSON.stringify(data)));
-    const defaultData = removeRetiredKmcRoutes(JSON.parse(JSON.stringify(data)));
+    const sdata = removeRetiredRoutes(JSON.parse(JSON.stringify(data)));
+    const rdata = removeRetiredRoutes(JSON.parse(JSON.stringify(data)));
+    const defaultData = removeRetiredRoutes(JSON.parse(JSON.stringify(data)));
     const sidebarRoutes = filterAsyncRouter(buildOcspNavigation(sdata, auth.hasPermi('ocsp:monitoring')));
     const rewriteRoutes = filterAsyncRouter(rdata, undefined, true);
     const defaultRoutes = filterAsyncRouter(defaultData);
@@ -84,9 +84,9 @@ export const usePermissionStore = defineStore('permission', () => {
     if (isSvsProduct() || isHsmProduct()) return generateRoutes();
     const res = await getInitRouters({ types: ['M', 'C'] });
     // const { data } = res.data;
-    const sdata = removeRetiredKmcRoutes(JSON.parse(JSON.stringify(res.data)));
-    const rdata = removeRetiredKmcRoutes(JSON.parse(JSON.stringify(res.data)));
-    const defaultData = removeRetiredKmcRoutes(JSON.parse(JSON.stringify(res.data)));
+    const sdata = removeRetiredRoutes(JSON.parse(JSON.stringify(res.data)));
+    const rdata = removeRetiredRoutes(JSON.parse(JSON.stringify(res.data)));
+    const defaultData = removeRetiredRoutes(JSON.parse(JSON.stringify(res.data)));
     const sidebarRoutes = filterAsyncRouter(buildOcspNavigation(sdata, false));
     const rewriteRoutes = filterAsyncRouter(rdata, undefined, true);
     const defaultRoutes = filterAsyncRouter(defaultData);
@@ -211,12 +211,17 @@ const isRetiredKmcRoute = (route: RouteRecordRaw): boolean => {
   return path === 'kmc-key-recovery' || path === '/kmc-key-recovery' || component === 'kmc/judge/recover/index';
 };
 
-const removeRetiredKmcRoutes = (routes: RouteRecordRaw[]): RouteRecordRaw[] => {
+const isRetiredCaRoute = (route: RouteRecordRaw): boolean => {
+  const path = (route.path ?? '').replace(/^\/+|\/+$/g, '');
+  return path === 'ca-log-audit-verify' || path === 'ca-log/ca-log-audit-verify';
+};
+
+const removeRetiredRoutes = (routes: RouteRecordRaw[]): RouteRecordRaw[] => {
   return routes
-    .filter((route) => !isRetiredKmcRoute(route))
+    .filter((route) => !isRetiredKmcRoute(route) && !isRetiredCaRoute(route))
     .map((route) => {
       if (route.children?.length) {
-        route.children = removeRetiredKmcRoutes(route.children);
+        route.children = removeRetiredRoutes(route.children);
       }
       return route;
     });

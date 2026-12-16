@@ -2,6 +2,24 @@ import request from '@/utils/request';
 import { withUtcCertificateValidity } from '@/utils/certificateTime';
 import { Result } from '@/api/types';
 
+export type Sm2KeyEnvelopeFormat = 'GMT_0009' | 'GMT_0016';
+
+interface CertIssueDualRequest {
+  rootId: string | number;
+  signProfileId: string | number;
+  encProfileId: string | number;
+  signCsrBase64: string;
+  encCsrBase64?: string;
+  keyGenStrategy?: string;
+  storageType?: string;
+  encryptionKeyFormat?: Sm2KeyEnvelopeFormat;
+  notBefore?: string;
+  notAfter?: string;
+  extensions?: string;
+  signExtensions?: string;
+  encExtensions?: string;
+}
+
 export interface CertStatistics {
   totalCerts: number | string;
   validCerts: number | string;
@@ -97,7 +115,7 @@ export function issueCert(data: any): Promise<Result<any>> {
 }
 
 // 签发双证书（签名+加密）
-export function issueDualCert(data: any): Promise<Result<any>> {
+export function issueDualCert(data: CertIssueDualRequest): Promise<Result<any>> {
   return request({
     url: '/ca/v1/certs/issue-dual',
     method: 'post',

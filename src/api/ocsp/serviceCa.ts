@@ -8,6 +8,13 @@ export interface ServiceCaDraft {
   verifiedVersion?: number | string | null;
   publishedVersion?: number | string | null;
   responderId?: string | null;
+  issuerSubject?: string;
+  issuerFingerprint?: string;
+  responderName?: string;
+  publishedIssuerSubject?: string;
+  publishedResponderName?: string;
+  publishedResponderId?: string;
+  publishedSourceType?: string;
   issuerPem?: string | null;
   sourceType?: string | null;
   sourceCaId?: string | null;

@@ -337,13 +337,15 @@ export interface FawVwChannelSettings extends FawVwChannelConfig {
 }
 
 export interface FawVwGatewaySettings {
-  origin: string | null;
+  dingtalkServerUrl: string | null;
+  emailServerUrl: string | null;
   revision: string | null;
   credentialsConfigured: boolean;
 }
 
 export interface FawVwGatewaySave {
-  origin: string;
+  dingtalkServerUrl: string;
+  emailServerUrl: string;
   revision: string | null;
   accessKey?: string;
   secretKey?: string;

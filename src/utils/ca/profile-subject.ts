@@ -41,6 +41,25 @@ export const subjectFieldOptions = [
 
 export type SubjectFieldType = string | { oid?: string; description?: string } | null | undefined;
 
+const genericSubCaProfileName = 'subca证书模板';
+const genericSubCaDerOrder = ['country', 'domainComponent', 'organization', 'organizationalUnit', 'commonName'];
+
+export function isGenericSubCaProfile(
+  profile: { name?: string; type?: string } | null | undefined,
+  conf: { certLevel?: string; type?: string; metadata?: { category?: string }; subjectExactDn?: string } | null | undefined
+): boolean {
+  return (
+    (conf?.certLevel || conf?.type || profile?.type) === 'SubCA' &&
+    !conf?.subjectExactDn?.trim() &&
+    [profile?.name, conf?.metadata?.category].some((value) => value?.trim().toLowerCase() === genericSubCaProfileName)
+  );
+}
+
+export function orderGenericSubCaRdns<T extends { type?: SubjectFieldType }>(rdns: readonly T[]): T[] {
+  const rank = (rdn: T) => genericSubCaDerOrder.indexOf(getSubjectTypeValue(rdn.type));
+  return [...rdns].sort((left, right) => rank(left) - rank(right));
+}
+
 const fieldAliases = new Map(
   Object.entries({
     c: 'country',

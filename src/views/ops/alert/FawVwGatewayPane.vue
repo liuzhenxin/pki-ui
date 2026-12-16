@@ -11,18 +11,31 @@
       </template>
       <el-form v-loading="loading || saving" label-position="top" class="gateway-form" @submit.prevent="save">
         <el-alert v-if="loadFailed" title="无法读取企业网关配置" type="error" :closable="false" show-icon />
-        <el-form-item v-else label="允许的网关地址">
-          <el-input
-            v-model.trim="origin"
-            :readonly="!editable"
-            :disabled="!loaded || saving || stale"
-            placeholder="https://gateway.example.test"
-            maxlength="2048"
-          />
-          <div v-if="loaded" class="gateway-help">填写协议、主机和可选端口，企业钉钉和企业邮件共用。</div>
-          <el-tag v-if="loaded && revision === null && configuredOrigin" size="small" type="info">Compose 默认值</el-tag>
-        </el-form-item>
         <template v-if="loaded">
+          <el-alert v-if="!editable" title="当前账号仅可查看，请联系 OPS 管理员配置接口地址和共享凭据。" type="info" :closable="false" show-icon />
+          <el-form-item label="企业钉钉接口地址" required>
+            <el-input
+              v-model.trim="dingtalkServerUrl"
+              :readonly="!editable"
+              :disabled="saving || stale"
+              placeholder="https://gateway.example.test/cmp/dingtalk/v1/sendMessage"
+              maxlength="2048"
+            />
+          </el-form-item>
+          <el-form-item label="企业邮件接口地址" required>
+            <el-input
+              v-model.trim="emailServerUrl"
+              :readonly="!editable"
+              :disabled="saving || stale"
+              placeholder="https://gateway.example.test/cmp/mail/v2/send"
+              maxlength="2048"
+            />
+          </el-form-item>
+          <p class="gateway-help">
+            请分别填写包含路径的完整接口地址。企业钉钉和企业邮件共用一组凭据。
+            <el-tag v-if="revision === null && configuredDing && configuredMail" size="small" type="info">Compose 默认值</el-tag>
+          </p>
+          <p v-if="editable && credentialsConfigured && endpointsChanged" class="gateway-help">修改任一接口地址后，请重新输入两项共享凭据。</p>
           <div v-if="editable" class="credential-fields">
             <el-form-item label="Access Key" :required="credentialsRequired">
               <el-input
@@ -46,7 +59,14 @@
             </el-form-item>
           </div>
         </template>
-        <el-button v-if="loaded && editable" type="primary" native-type="submit" :loading="saving" :disabled="!origin || stale">保存配置</el-button>
+        <el-button
+          v-if="loaded && editable"
+          type="primary"
+          native-type="submit"
+          :loading="saving"
+          :disabled="!dingtalkServerUrl || !emailServerUrl || stale"
+          >保存配置</el-button
+        >
         <el-alert v-if="stale" title="网关配置已更新，请刷新后重新编辑" type="warning" :closable="false" show-icon />
         <el-button v-if="loadFailed || stale" :disabled="loading || saving" @click="load">刷新配置</el-button>
       </el-form>
@@ -75,11 +95,13 @@ import type { FawVwGatewaySettings } from '@/api/ops/types';
 import FawVwChannelPane from './FawVwChannelPane.vue';
 
 const activeChannel = ref('ding');
-const origin = ref('');
+const dingtalkServerUrl = ref('');
+const emailServerUrl = ref('');
 const accessKey = ref('');
 const secretKey = ref('');
 const credentialsConfigured = ref(false);
-const configuredOrigin = ref<string | null>(null);
+const configuredDing = ref('');
+const configuredMail = ref('');
 const revision = ref<string | null>(null);
 const loaded = ref(false);
 const editable = ref(false);
@@ -87,14 +109,17 @@ const loading = ref(false);
 const saving = ref(false);
 const loadFailed = ref(false);
 const stale = ref(false);
-const credentialsRequired = computed(() => credentialsConfigured.value && origin.value !== configuredOrigin.value);
+const endpointsChanged = computed(() => dingtalkServerUrl.value !== configuredDing.value || emailServerUrl.value !== configuredMail.value);
+const credentialsRequired = computed(() => !credentialsConfigured.value || endpointsChanged.value);
 const credentialPlaceholder = computed(() =>
   credentialsConfigured.value && !credentialsRequired.value ? '已配置，成对输入可更新' : '填写企业网关共享凭据'
 );
 
 function apply(data: { settings: FawVwGatewaySettings; editable: boolean }) {
-  configuredOrigin.value = data.settings.origin;
-  origin.value = data.settings.origin ?? '';
+  configuredDing.value = data.settings.dingtalkServerUrl ?? '';
+  configuredMail.value = data.settings.emailServerUrl ?? '';
+  dingtalkServerUrl.value = configuredDing.value;
+  emailServerUrl.value = configuredMail.value;
   revision.value = data.settings.revision;
   credentialsConfigured.value = data.settings.credentialsConfigured;
   accessKey.value = '';
@@ -118,7 +143,7 @@ async function load() {
 }
 
 async function save() {
-  if (!loaded.value || !editable.value || loading.value || saving.value || stale.value || !origin.value) return;
+  if (!loaded.value || !editable.value || loading.value || saving.value || stale.value || !dingtalkServerUrl.value || !emailServerUrl.value) return;
   if (!!accessKey.value !== !!secretKey.value || (credentialsRequired.value && !accessKey.value)) {
     ElMessage.warning('请同时填写 Access Key 和 Secret Key');
     return;
@@ -127,7 +152,8 @@ async function save() {
   try {
     apply(
       await saveFawVwGateway({
-        origin: origin.value,
+        dingtalkServerUrl: dingtalkServerUrl.value,
+        emailServerUrl: emailServerUrl.value,
         revision: revision.value,
         accessKey: accessKey.value || undefined,
         secretKey: secretKey.value || undefined
@@ -170,6 +196,11 @@ onMounted(load);
 }
 .gateway-help {
   color: var(--el-text-color-secondary);
-  width: 100%;
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.gateway-form > .el-alert {
+  margin-bottom: 16px;
 }
 </style>

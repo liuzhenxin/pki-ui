@@ -71,7 +71,7 @@ const isInitRoute = (path: string) =>
   path === ocspInitPath ||
   path.includes('/setup');
 
-const isDeploymentInitializedProduct = () => ['1', '100'].includes(String(getCurrentTenantId()));
+const isDeploymentInitializedProduct = () => ['1', '14', '100'].includes(String(getCurrentTenantId()));
 
 const isTenantInitialized = (status: unknown) => Number(status) === -1;
 
@@ -101,6 +101,7 @@ const getTenantAppTitle = (tenantName: string, tenantId: string, longName = fals
   if (tenantId === '21') {
     return `${tenantName} (${longName ? '密钥分发与终端接入系统' : 'KDS'})`;
   }
+  if (tenantId === '14') return tenantName;
   return `${tenantName} (CA)`;
 };
 

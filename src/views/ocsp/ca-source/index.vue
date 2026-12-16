@@ -2,11 +2,19 @@
   <div class="app-container ocsp-page">
     <OcspPageHeader title="按 CA 配置" description="为签发 CA 关联响应者和证书状态来源。" />
 
+    <el-alert
+      v-if="association"
+      class="mb16"
+      show-icon
+      type="info"
+      :title="'为「' + associationLabel + '」选择一个服务 CA，或添加服务 CA。保存数据源后才会关联。'"
+      @close="cancelAssociation"
+    />
     <el-tabs v-model="activeTab"
       ><el-tab-pane label="服务 CA" name="serviceCas">
         <el-card shadow="never">
           <div class="ca-toolbar">
-            <el-input v-model="caSearch" aria-label="搜索服务 CA" placeholder="按 CA 名称、CA ID 或响应者 ID 搜索" clearable class="ca-search" />
+            <el-input v-model="caSearch" aria-label="搜索服务 CA" placeholder="搜索 CA、响应者、ID 或指纹" clearable class="ca-search" />
             <el-select v-model="progressFilter" aria-label="按草稿进度筛选" class="ca-progress-filter">
               <el-option label="全部草稿进度" value="all" />
               <el-option v-for="(progress, value) in draftProgress" :key="value" :label="progress.label" :value="value" />
@@ -31,32 +39,36 @@
             </template>
             <el-table-column label="签发 CA" min-width="230">
               <template #default="{ row }">
-                <div>{{ caNames[row.caId] || '名称不可用' }}</div>
-                <div class="ca-id">{{ row.caId }}</div>
+                <strong>{{ caNames[row.caId] || '名称不可用' }}</strong>
+                <div><OcspCopy label="CA ID" :value="row.caId" /></div>
+                <div v-if="row.issuerFingerprint" class="fingerprint"><OcspCopy label="证书 SHA-256 指纹" :value="row.issuerFingerprint" /></div>
               </template>
             </el-table-column>
-            <el-table-column label="当前生效版本" min-width="130">
+            <el-table-column label="当前生效配置" min-width="210">
               <template #default="{ row }">
-                <el-tag v-if="row.publishedVersion != null" type="success">版本 {{ row.publishedVersion }}</el-tag>
+                <template v-if="row.publishedVersion != null">
+                  <strong>{{ row.publishedResponderName || row.publishedResponderId || '响应者未知' }}</strong>
+                  <div class="ca-detail">{{ sourceLabel(row.publishedSourceType) }} · 版本 {{ row.publishedVersion }}</div>
+                  <div v-if="row.publishedIssuerSubject && row.publishedIssuerSubject !== row.issuerSubject">{{ row.publishedIssuerSubject }}</div>
+                </template>
                 <span v-else class="ca-detail">未启用</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="草稿配置" min-width="190">
+              <template #default="{ row }">
+                <div>{{ row.responderName || row.responderId || '未关联' }}</div>
+                <div class="ca-detail">{{ sourceLabel(row.sourceType) }} · 版本 {{ row.version }}</div>
               </template>
             </el-table-column>
             <el-table-column label="草稿进度" min-width="150">
               <template #default="{ row }">
                 <el-tag :type="draftProgress[draftState(row)].type">{{ draftProgress[draftState(row)].label }}</el-tag>
-                <div class="ca-detail">版本 {{ row.version }}</div>
               </template>
-            </el-table-column>
-            <el-table-column label="草稿响应者 ID" min-width="180">
-              <template #default="{ row }">{{ row.responderId ?? '未关联' }}</template>
-            </el-table-column>
-            <el-table-column label="草稿来源" width="110">
-              <template #default="{ row }">{{ row.sourceType === 'DB' ? '数据库' : row.sourceType || '未配置' }}</template>
             </el-table-column>
             <el-table-column label="操作" width="160" fixed="right"
               ><template #default="{ row }"
                 ><el-button v-hasPermi="['ocsp:source:save']" link type="primary" @click="openWizard(row.caId)">{{
-                  managedAction(row)
+                  association ? '选择此 CA' : managedAction(row)
                 }}</el-button></template
               ></el-table-column
             >
@@ -65,30 +77,56 @@
       ><el-tab-pane label="签发者证书" name="issuers" lazy><IssuerCertPanel v-if="activeTab === 'issuers'" /></el-tab-pane
       ><el-tab-pane label="路由与配置历史" name="history" lazy><RoutingHistoryPanel v-if="activeTab === 'history'" /></el-tab-pane
     ></el-tabs>
-    <ServiceCaWizard v-model="wizardVisible" :initial-ca-id="wizardCaId" @saved="getManaged" />
+    <ServiceCaWizard
+      v-model="wizardVisible"
+      :initial-ca-id="wizardCaId"
+      :initial-selection="association"
+      @associated="cancelAssociation"
+      @saved="getManaged"
+    />
   </div>
 </template>
 
 <script setup name="OcspCaSource" lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import OcspPageHeader from '@/views/ocsp/components/OcspPageHeader.vue';
 import OcspEmptyState from '@/views/ocsp/components/OcspEmptyState.vue';
 import RoutingHistoryPanel from '@/views/ocsp/components/RoutingHistoryPanel.vue';
 import IssuerCertPanel from '@/views/ocsp/components/IssuerCertPanel.vue';
 import ServiceCaWizard from '@/views/ocsp/components/ServiceCaWizard.vue';
 import auth from '@/plugins/auth';
-import { summarizeOcspCertificate } from '@/utils/ocspPresentation';
+import { useRoute, useRouter } from 'vue-router';
+import OcspCopy from '../components/OcspCopy.vue';
+import { summarizeOcspCertificate, sourceLabel } from '@/utils/ocspPresentation';
 import { listServiceCaDrafts } from '@/api/ocsp/serviceCa';
 import type { ServiceCaDraft } from '@/api/ocsp/serviceCa';
 
+const route = useRoute();
+const router = useRouter();
+const association = computed(() => {
+  const id = route.query.responderId;
+  const material = route.query.material;
+  if (!auth.hasPermi('ocsp:source:save')) return '';
+  if (typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id)) return id;
+  return typeof material === 'string' && material.trim() && material.length <= 100 ? 'material:' + material : '';
+});
+const associationLabel = computed(() => route.query.responderName || route.query.material || association.value);
+const cancelAssociation = () => router.replace({ path: route.path, query: {} });
 const activeTab = ref('serviceCas');
+watch(association, (value) => {
+  if (value) {
+    activeTab.value = 'serviceCas';
+    caSearch.value = '';
+    progressFilter.value = 'all';
+  }
+});
 const wizardVisible = ref(false);
 const wizardCaId = ref('');
 const managedLoading = ref(false);
 const managedError = ref(false);
 const managedRows = ref<ServiceCaDraft[]>([]);
 
-const caSearch = ref('');
+const caSearch = ref(typeof route.query.caId === 'string' ? route.query.caId : '');
 const draftProgress = {
   configure: { label: '待配置', type: 'warning' },
   validate: { label: '待验证', type: 'warning' },
@@ -110,7 +148,15 @@ const filteredRows = computed(() => {
   return managedRows.value.filter(
     (row) =>
       (progressFilter.value === 'all' || draftState(row) === progressFilter.value) &&
-      [String(row.caId), caNames.value[row.caId] ?? '', String(row.responderId ?? '')].some((value) => value.toLowerCase().includes(query))
+      [
+        String(row.caId),
+        caNames.value[row.caId] ?? '',
+        String(row.responderId ?? ''),
+        row.responderName || '',
+        row.publishedResponderName || '',
+        String(row.publishedResponderId ?? ''),
+        row.issuerFingerprint || ''
+      ].some((value) => value.toLowerCase().includes(query))
   );
 });
 
@@ -132,7 +178,8 @@ const getManaged = async () => {
   try {
     const rows = (await listServiceCaDrafts()) || [];
     caNames.value = Object.fromEntries(
-      rows.map(({ caId, issuerPem }) => {
+      rows.map(({ caId, issuerPem, issuerSubject }) => {
+        if (issuerSubject) return [caId, issuerSubject];
         const { subject } = summarizeOcspCertificate(issuerPem ?? undefined);
         return [caId, subject === '-' ? '' : subject];
       })
@@ -151,6 +198,12 @@ onMounted(refresh);
 </script>
 
 <style scoped>
+.fingerprint {
+  width: 170px;
+}
+.mb16 {
+  margin-bottom: 16px;
+}
 .ca-toolbar,
 .ca-toolbar-actions {
   display: flex;

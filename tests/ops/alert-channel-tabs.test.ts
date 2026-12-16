@@ -24,7 +24,15 @@ it('keeps standard channels on their tabs and loads both enterprise channels onl
       case '/v1/alert/rules':
         return [];
       case '/v1/alert/faw-vw-channels/gateway':
-        return { settings: { origin: 'https://mock.invalid', revision: null, credentialsConfigured: false }, editable: false };
+        return {
+          settings: {
+            dingtalkServerUrl: 'https://mock.invalid/ding',
+            emailServerUrl: 'https://mock.invalid/mail',
+            revision: null,
+            credentialsConfigured: false
+          },
+          editable: false
+        };
       default:
         return { settings: null };
     }
@@ -87,8 +95,8 @@ it('keeps standard channels on their tabs and loads both enterprise channels onl
     await tab('enterprise-gateway').trigger('click');
     await flushPromises();
     const gateway = wrapper.get('#pane-enterprise-gateway');
-    expect(gateway.get('input').element.value).toBe('https://mock.invalid');
-    expect(gateway.get('input').attributes('readonly')).toBeDefined();
+    const endpoints = gateway.findAll('.gateway-form input[readonly]');
+    expect(endpoints.map((input) => (input.element as HTMLInputElement).value)).toEqual(['https://mock.invalid/ding', 'https://mock.invalid/mail']);
     expect(mocks.request).toHaveBeenCalledWith(requested('/v1/alert/faw-vw-channels/gateway'));
     expect(gateway.text()).toContain('企业钉钉');
     expect(gateway.text()).toContain('企业邮件');

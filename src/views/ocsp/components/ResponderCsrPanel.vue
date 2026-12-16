@@ -1,6 +1,6 @@
 <template>
   <div class="ocsp-csr-panel">
-    <el-form-item v-if="!unassignedOnly" label="证书来源">
+    <el-form-item v-if="!unassignedOnly && !creating" label="证书来源">
       <el-radio-group :model-value="certSource" :disabled="hsmMode" @update:model-value="onCertSourceChange">
         <el-radio-button value="CSR">CSR 申请</el-radio-button>
         <el-radio-button value="PEM">粘贴证书</el-radio-button>
@@ -13,7 +13,7 @@
         <el-input v-model="csrForm.commonName" placeholder="例如：OCSP Responder" />
       </el-form-item>
       <el-form-item label="组织名称">
-        <el-input v-model="csrForm.organization" placeholder="例如：LiuZX" />
+        <el-input v-model="csrForm.organization" placeholder="例如：OCSP" />
       </el-form-item>
       <el-form-item label="国家代码">
         <el-input v-model="csrForm.country" maxlength="2" placeholder="CN" />
@@ -52,7 +52,9 @@
           <el-input v-model="chainPem" type="textarea" :rows="4" placeholder="可选：中间 CA 与根 CA PEM" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="loading" @click="importCertificate">{{ unassignedOnly ? '导入签名证书' : '导入并绑定证书' }}</el-button>
+          <el-button type="primary" :loading="loading" @click="importCertificate">{{
+            unassignedOnly || creating ? '导入签名证书' : '导入并绑定证书'
+          }}</el-button>
         </el-form-item>
       </div>
     </template>
@@ -85,6 +87,7 @@ const props = defineProps<{
   signerConf: string;
   certSource: 'CSR' | 'PEM';
   unassignedOnly?: boolean;
+  creating?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -107,11 +110,12 @@ const csr = reactive<OcspResponderCsr>({
 });
 const csrForm = reactive({
   commonName: 'OCSP Responder',
-  organization: 'LiuZX',
+  organization: 'OCSP',
   country: 'CN',
   alias: 'ocsp-responder-key'
 });
 
+const unassignedRequest = computed(() => (props.unassignedOnly || props.creating ? { unassignedOnly: true } : {}));
 const hsmMode = computed(() => (props.signerType || '').toUpperCase() === 'HSM');
 const showCsr = computed(() => !hsmMode.value && props.certSource === 'CSR');
 
@@ -127,16 +131,19 @@ const applyCsr = (data?: OcspResponderCsr | null) => {
   }
 };
 
+let pendingRequest = 0;
 const loadPending = async () => {
+  const request = ++pendingRequest;
   const responderName = (props.name || '').trim();
-  if (!responderName || hsmMode.value) {
+  if (!responderName || !showCsr.value) {
     applyCsr(null);
     return;
   }
   try {
-    applyCsr(await getOcspResponderCsr(responderName));
-  } catch (error) {
-    applyCsr(null);
+    const data = await getOcspResponderCsr(responderName);
+    if (request === pendingRequest) applyCsr(data);
+  } catch {
+    if (request === pendingRequest) applyCsr(null);
   }
 };
 
@@ -145,6 +152,7 @@ const onCertSourceChange = (value: 'CSR' | 'PEM') => {
 };
 
 const generateCsr = async () => {
+  pendingRequest++;
   const responderName = (props.name || '').trim();
   if (!responderName) {
     ElMessage.warning('请先填写响应者名称');
@@ -169,7 +177,7 @@ const generateCsr = async () => {
       organization: csrForm.organization.trim(),
       country: csrForm.country.trim(),
       alias: csrForm.alias.trim() || 'ocsp-responder-key',
-      ...(props.unassignedOnly ? { unassignedOnly: true } : {})
+      ...unassignedRequest.value
     });
     applyCsr(data);
     emit('update:signerConf', DB_SIGNER_CONF);
@@ -202,7 +210,7 @@ const importCertificate = async () => {
       name: responderName,
       certificatePem,
       certificateChainPem: chainPem.value.trim() || undefined,
-      ...(props.unassignedOnly ? { unassignedOnly: true } : {})
+      ...unassignedRequest.value
     });
     emit('update:signerCert', imported.signerCert || certificatePem);
     emit('update:signerConf', imported.signerConf || DB_SIGNER_CONF);
@@ -247,9 +255,10 @@ watch(
 );
 
 watch(
-  () => props.name,
+  () => [props.name, showCsr.value],
   () => {
-    loadPending();
+    applyCsr(null);
+    void loadPending();
   },
   { immediate: true }
 );

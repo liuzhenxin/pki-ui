@@ -83,13 +83,14 @@ export function importProfile(formData: FormData): Promise<Result<any>> {
 }
 
 // 导出证书模板
-export function exportProfile(ids: (string | number)[]): Promise<any> {
+export function exportProfile(ids: (string | number)[]): Promise<Blob> {
   return request({
     url: '/ca/v1/profiles/export',
     method: 'post',
+    params: { format: 'json' },
     data: ids,
     responseType: 'blob'
-  }) as any;
+  }) as unknown as Promise<Blob>;
 }
 
 // 证书模板初始化接口

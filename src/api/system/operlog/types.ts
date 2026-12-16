@@ -1,6 +1,7 @@
 /** 操作日志表单对象 */
 export interface OperLogForm {
   id?: string | number;
+  name?: string;
   moduleName?: string;
   methodName?: string;
   operator?: string;
@@ -11,7 +12,7 @@ export interface OperLogForm {
   requestParams?: string;
   errorMessage?: string;
   stackTrace?: string;
-  status?: number;
+  status?: number | string;
   createTime?: string;
   costTime?: number;
   serviceId?: string;
@@ -23,6 +24,7 @@ export interface OperLogForm {
 export interface OperLogQuery {
   pageNum?: number;
   pageSize?: number;
+  name?: string;
   moduleName?: string;
   methodName?: string;
   operator?: string;

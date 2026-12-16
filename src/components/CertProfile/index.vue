@@ -54,6 +54,9 @@
             <span>主体信息 (Subject)</span>
           </span>
         </template>
+        <el-descriptions v-if="profile.subjectExactDn" :column="1" border class="mb-3">
+          <el-descriptions-item label="固定主题（DER 顺序）">{{ profile.subjectExactDn }}</el-descriptions-item>
+        </el-descriptions>
         <el-table :data="subjectData" border style="width: 100%" size="small" :header-cell-style="{ background: '#f5f7fa', color: '#606266' }">
           <el-table-column prop="type" label="类型" min-width="150">
             <template #default="{ row }">
@@ -119,6 +122,15 @@
                 <el-tag :type="ext.critical ? 'warning' : 'info'" size="small">{{ ext.critical ? '是' : '否' }}</el-tag>
               </el-descriptions-item>
               <el-descriptions-item v-if="ext.inRequest" label="请求中包含">{{ ext.inRequest }}</el-descriptions-item>
+              <template v-if="ext.constant">
+                <el-descriptions-item label="扩展 OID">{{ ext.type?.oid || ext.type }}</el-descriptions-item>
+                <el-descriptions-item label="值类型">
+                  {{ fixedExtensionTypes.find((item) => item.value === ext.constant.type)?.label || ext.constant.type }}
+                </el-descriptions-item>
+                <el-descriptions-item label="模板固定值">
+                  <span class="break-all">{{ ext.constant.value }}</span>
+                </el-descriptions-item>
+              </template>
 
               <el-descriptions-item v-if="ext.keyUsage" label="密钥用法">
                 <div v-if="ext.keyUsage.usages">
@@ -238,9 +250,12 @@ import { PropType, computed } from 'vue';
 import { InfoFilled, User, Connection } from '@element-plus/icons-vue';
 import { parseKeyAlgorithms } from '@/utils/json';
 import { normalizeSubjectAltNameModes, subjectAltNameModeLabel } from '@/utils/ca/profile-san';
-import { formatSubjectTypeLabel, getSubjectTypeDisplay } from '@/utils/ca/profile-subject';
+import { fixedExtensionTypes } from '@/utils/ca/fixed-profile-extension';
+import { formatSubjectTypeLabel, getSubjectTypeDisplay, orderGenericSubCaRdns } from '@/utils/ca/profile-subject';
 
 const props = defineProps({
+  windowsSubjectOrder: Boolean,
+  genericSubCa: Boolean,
   profile: {
     type: Object as PropType<any>,
     required: true,
@@ -261,7 +276,9 @@ const dualCertInfo = computed(() => props.profile?.dualCert || {});
 const subjectData = computed(() => {
   const s = props.profile?.subject;
   const rdns = Array.isArray(s) ? s : s?.rdns;
-  return Array.isArray(rdns) ? rdns.map((row) => ({ ...row, typeDisplay: getSubjectTypeDisplay(row.type) })) : [];
+  const ordered = props.genericSubCa && Array.isArray(rdns) ? orderGenericSubCaRdns(rdns) : rdns;
+  const rows = Array.isArray(ordered) ? ordered.map((row) => ({ ...row, typeDisplay: getSubjectTypeDisplay(row.type) })) : [];
+  return props.windowsSubjectOrder || props.genericSubCa ? rows.reverse() : rows;
 });
 
 function formatKeypairGeneration(value: any) {

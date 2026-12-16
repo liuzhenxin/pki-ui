@@ -382,53 +382,69 @@
               <el-input v-model="dbConfig.additionalParams" placeholder="useSSL=true&serverTimezone=Asia/Shanghai" />
             </el-form-item>
             <el-divider content-position="left">表映射</el-divider>
+            <el-form-item label="表模板">
+              <el-radio-group v-model="dbConfig.tableTemplate" @change="changeDbTemplate">
+                <el-radio value="GENERAL">通用发布表</el-radio>
+                <el-radio value="OCSP">OCSP 专用状态表</el-radio>
+              </el-radio-group>
+            </el-form-item>
             <el-form-item label="目标表名">
               <el-input v-model="dbConfig.tableName" placeholder="cert_records" />
             </el-form-item>
-            <el-row :gutter="20">
-              <el-col :span="12">
-                <el-form-item label="证书列">
-                  <el-input v-model="dbConfig.certColumn" placeholder="cert_pem" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="序列号列">
-                  <el-input v-model="dbConfig.serialColumn" placeholder="serial_number" />
-                </el-form-item>
-              </el-col>
-            </el-row>
-            <el-row :gutter="20">
-              <el-col :span="12">
-                <el-form-item label="主题列">
-                  <el-input v-model="dbConfig.subjectColumn" placeholder="subject_dn" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="生效时间列">
-                  <el-input v-model="dbConfig.issueTimeColumn" placeholder="issue_time" />
-                </el-form-item>
-              </el-col>
-            </el-row>
-            <el-form-item label="失效时间列">
-              <el-input v-model="dbConfig.expireTimeColumn" placeholder="expire_time" />
-            </el-form-item>
-            <el-row :gutter="20">
-              <el-col :span="12">
-                <el-form-item label="证书状态列">
-                  <el-input v-model="dbConfig.statusColumn" placeholder="status（留空则不写）" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="注销原因列">
-                  <el-input v-model="dbConfig.revokeReasonColumn" placeholder="revoke_reason（留空则不写）" />
-                </el-form-item>
-              </el-col>
-            </el-row>
-            <div class="form-tip">证书状态写国际标准英文码（VALID/REVOKED/HOLD），注销原因写 CA 原码数字；目标表不存在时保存将按表映射自动创建。</div>
-            <el-form-item label="UPSERT">
-              <el-switch v-model="dbConfig.upsertEnabled" />
-              <span class="form-tip-inline">使用 INSERT ON DUPLICATE KEY UPDATE</span>
-            </el-form-item>
+            <el-alert
+              v-if="dbConfig.tableTemplate === 'OCSP'"
+              type="info"
+              :closable="false"
+              title="自动维护证书状态表和同名 _sync 同步表。表名以 ocsp_pub_ 开头，请使用独立的新表。所有模板的签名证书和加密证书都会同步，含历史和归档记录，过期后保留。"
+            />
+            <template v-else>
+              <el-row :gutter="20">
+                <el-col :span="12">
+                  <el-form-item label="证书列">
+                    <el-input v-model="dbConfig.certColumn" placeholder="cert_pem" />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="12">
+                  <el-form-item label="序列号列">
+                    <el-input v-model="dbConfig.serialColumn" placeholder="serial_number" />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <el-row :gutter="20">
+                <el-col :span="12">
+                  <el-form-item label="主题列">
+                    <el-input v-model="dbConfig.subjectColumn" placeholder="subject_dn" />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="12">
+                  <el-form-item label="生效时间列">
+                    <el-input v-model="dbConfig.issueTimeColumn" placeholder="issue_time" />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <el-form-item label="失效时间列">
+                <el-input v-model="dbConfig.expireTimeColumn" placeholder="expire_time" />
+              </el-form-item>
+              <el-row :gutter="20">
+                <el-col :span="12">
+                  <el-form-item label="证书状态列">
+                    <el-input v-model="dbConfig.statusColumn" placeholder="status（留空则不写）" />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="12">
+                  <el-form-item label="注销原因列">
+                    <el-input v-model="dbConfig.revokeReasonColumn" placeholder="revoke_reason（留空则不写）" />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <div class="form-tip">
+                证书状态写国际标准英文码（VALID/REVOKED/HOLD），注销原因写 CA 原码数字；目标表不存在时保存将按表映射自动创建。
+              </div>
+              <el-form-item label="UPSERT">
+                <el-switch v-model="dbConfig.upsertEnabled" />
+                <span class="form-tip-inline">使用 INSERT ON DUPLICATE KEY UPDATE</span>
+              </el-form-item>
+            </template>
             <el-form-item v-if="!readonly">
               <el-button type="primary" plain :loading="testing" @click="handlePreviewTest">测试连接并预检</el-button>
               <span class="form-tip-inline">测试通过后才能保存</span>
@@ -461,7 +477,9 @@
             </el-form-item>
           </template>
 
-          <template v-if="certificateTarget(form.type, fileConfig.publishPurpose)">
+          <template
+            v-if="certificateTarget(form.type, fileConfig.publishPurpose) && !(form.type === 'DATABASE' && dbConfig.tableTemplate === 'OCSP')"
+          >
             <el-divider content-position="left">证书发布策略</el-divider>
             <el-form-item label="发布范围">
               <el-radio-group v-model="policy.usage">
@@ -741,6 +759,7 @@ const dbConfig = reactive({
   username: '',
   password: '',
   additionalParams: '',
+  tableTemplate: 'GENERAL',
   tableName: '',
   certColumn: 'cert_pem',
   serialColumn: 'serial_number',
@@ -819,6 +838,8 @@ function parseConfToFields(confStr: string | undefined, type: string) {
       dbConfig.password = conf.password || '';
       dbConfig.additionalParams = conf.additionalParams || '';
       dbConfig.tableName = conf.tableName || '';
+      dbConfig.tableTemplate = conf.tableTemplate === 'OCSP' ? 'OCSP' : 'GENERAL';
+      if (dbConfig.tableTemplate === 'OCSP') policy.value = mirrorPolicy();
       dbConfig.certColumn = conf.certColumn || 'cert_pem';
       dbConfig.serialColumn = conf.serialColumn || 'serial_number';
       dbConfig.subjectColumn = conf.subjectColumn || 'subject_dn';
@@ -844,6 +865,17 @@ function parseConfToFields(confStr: string | undefined, type: string) {
   initialFields = JSON.stringify(connectionFields(type));
 }
 
+function mirrorPolicy() {
+  return { ...defaultPolicy(), syncOnBind: true, historyScope: 'ALL' };
+}
+function changeDbTemplate() {
+  const mirror = dbConfig.tableTemplate === 'OCSP';
+  dbConfig.tableName = mirror ? 'ocsp_pub_cert_status' : '';
+  policy.value = mirror ? mirrorPolicy() : defaultPolicy(!form.value.id);
+  testPassed.value = false;
+  testMessage.value = '';
+}
+
 function buildConfFromFields(type: string) {
   const fields = connectionFields(type);
   const conf = form.value.id && JSON.stringify(fields) === initialFields ? { ...baseConfig } : { ...baseConfig, ...fields };
@@ -853,6 +885,20 @@ function buildConfFromFields(type: string) {
     (!form.value.id || baseConfig.publicationPolicy || initialPolicy !== JSON.stringify(policy.value))
   ) {
     conf.publicationPolicy = policy.value;
+  }
+  if (type === 'DATABASE' && dbConfig.tableTemplate === 'OCSP') {
+    conf.publicationPolicy = mirrorPolicy();
+    for (const key of [
+      'certColumn',
+      'serialColumn',
+      'subjectColumn',
+      'issueTimeColumn',
+      'expireTimeColumn',
+      'statusColumn',
+      'revokeReasonColumn',
+      'upsertEnabled'
+    ])
+      delete conf[key];
   }
   return JSON.stringify(conf, null, 2);
 }
@@ -880,6 +926,7 @@ function connectionFields(type: string) {
         username: dbConfig.username || undefined,
         password: dbConfig.password || undefined,
         additionalParams: dbConfig.additionalParams || undefined,
+        tableTemplate: dbConfig.tableTemplate === 'OCSP' ? 'OCSP' : undefined,
         tableName: dbConfig.tableName,
         certColumn: dbConfig.certColumn,
         serialColumn: dbConfig.serialColumn,
@@ -927,6 +974,7 @@ function resetTypeConfigs() {
     username: '',
     password: '',
     additionalParams: '',
+    tableTemplate: 'GENERAL',
     tableName: '',
     certColumn: 'cert_pem',
     serialColumn: 'serial_number',

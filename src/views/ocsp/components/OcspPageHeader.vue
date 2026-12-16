@@ -16,18 +16,18 @@ defineProps<{ title: string; description?: string }>();
   align-items: flex-start;
   justify-content: space-between;
   gap: 20px;
-  margin-bottom: 24px;
+  margin-bottom: 20px;
 }
 h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: 24px;
   font-weight: 600;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
 p {
-  margin: 8px 0 0;
-  color: var(--el-text-color-secondary);
+  margin: 5px 0 0;
+  color: var(--el-text-color-regular);
   font-size: 14px;
   line-height: 1.7;
 }
@@ -47,7 +47,7 @@ p {
     margin-bottom: 20px;
   }
   h1 {
-    font-size: 23px;
+    font-size: 21px;
   }
 }
 </style>

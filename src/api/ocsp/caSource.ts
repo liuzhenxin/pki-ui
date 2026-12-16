@@ -1,5 +1,5 @@
 import request from '@/utils/request';
-import { unwrapOcspData } from '@/api/ocsp/common';
+import { unwrapNullableOcspData, unwrapOcspData } from '@/api/ocsp/common';
 import type { OcspProbe, OcspStatusSource } from '@/api/ocsp/types';
 
 export const listOcspCaStatusSources = () => {
@@ -13,7 +13,7 @@ export const getOcspCaStatusSource = (caId: number | string) => {
   return request({
     url: `/ocsp/v1/ca-status-sources/${caId}`,
     method: 'get'
-  }).then((res) => unwrapOcspData<OcspStatusSource | null>(res));
+  }).then((res) => unwrapNullableOcspData<OcspStatusSource>(res));
 };
 
 export const saveOcspCaStatusSource = (data: OcspStatusSource) => {

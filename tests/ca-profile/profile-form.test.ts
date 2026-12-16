@@ -274,7 +274,7 @@ it('新增扩展可以上移，删除后仅剩的扩展不能再移动', async (
   expect(wrapper.get('.extension-item').element).toBe(added.element);
   expect(action(0, '下移').element.disabled).toBe(false);
   await save();
-  expect(savedConf().extensions.map((ext: { type: { oid: string } }) => ext.type.oid)).toEqual(['2.5.29.35', '2.5.29.15']);
+  expect(savedConf().extensions.map((ext: { type: string }) => ext.type)).toEqual(['AuthorityKeyIdentifier', 'KeyUsage']);
 
   await action(0, '删除').trigger('click');
   expect(wrapper.findAll('.extension-header')).toHaveLength(1);
@@ -296,6 +296,126 @@ it('shows and saves legacy SAN mapping targets using the same names as the exten
   expect(savedConf().subjectToSubjectAltNames).toEqual(
     ['rfc822Name', 'DNSName', 'IPAddress'].map((target) => ({ source: conf.subject[0].type, target }))
   );
+});
+
+describe('root CA template DN display', () => {
+  it('shows the Windows order and saves the DER order with the current profile format', async () => {
+    const data = fixture('50y', true);
+    const conf = JSON.parse(data.conf);
+    conf.keypairGeneration = 'Forbidden';
+    conf.keepExtensionsOrder = true;
+    conf.subject = [
+      { type: 'country', minOccurs: 0 },
+      { type: 'domainComponent', minOccurs: 0, maxOccurs: 2 },
+      { type: 'organization', minOccurs: 0 },
+      { type: 'organizationalUnit', minOccurs: 0, printableString: true },
+      { type: 'commonName', minOccurs: 1 }
+    ];
+    conf.extensions = [
+      { type: 'KeyUsage', required: true, critical: true, keyUsage: { usages: [{ required: ['keyCertSign', 'cRLSign'] }] } },
+      {
+        type: 'CertificatePolicies',
+        required: true,
+        certificatePolicies: { certificatePolicyInformations: [{ policyIdentifier: '2.5.29.32.0' }] }
+      }
+    ];
+    data.conf = JSON.stringify(conf);
+    await open(data);
+
+    expect(wrapper.findAll('.rdn-title').map((title) => title.text())).toEqual([
+      '通用名称(CN)',
+      '组织单位(OU)',
+      '组织(O)',
+      '域名组件(DC)',
+      '国家(C)'
+    ]);
+    await save();
+    expect(savedConf()).toMatchObject({
+      keypairGeneration: 'Forbidden',
+      keepExtensionsOrder: true,
+      subject: conf.subject,
+      extensions: conf.extensions
+    });
+
+    vi.mocked(modifyProfile).mockClear();
+    const moveUp = wrapper
+      .findAll('.rdn-item')[1]
+      .findAll('button')
+      .find((button) => button.text() === '上移')!;
+    await moveUp.trigger('click');
+    expect(
+      wrapper
+        .findAll('.rdn-title')
+        .slice(0, 2)
+        .map((title) => title.text())
+    ).toEqual(['组织单位(OU)', '通用名称(CN)']);
+    await save();
+    expect(savedConf().subject.map(({ type }: { type: string }) => type)).toEqual([
+      'country',
+      'domainComponent',
+      'organization',
+      'commonName',
+      'organizationalUnit'
+    ]);
+  });
+});
+
+describe.each([
+  { name: '根CA证书模板', certLevel: 'RootCA', initialPathLength: 1 },
+  { name: 'SubCA证书模板', certLevel: 'SubCA', initialPathLength: 0 },
+  { name: '自定义下级 CA', certLevel: 'SubCA', initialPathLength: 2 }
+])('$name path length', ({ name, certLevel, initialPathLength }) => {
+  function caProfile() {
+    const data = fixture('50y', true);
+    const conf = JSON.parse(data.conf);
+    conf.certLevel = certLevel;
+    conf.extensions.push({
+      type: { oid: '2.5.29.19', description: 'basicConstraints' },
+      required: true,
+      critical: true,
+      basicConstraints: { pathLen: initialPathLength }
+    });
+    return { ...data, name, type: certLevel, conf: JSON.stringify(conf) };
+  }
+
+  function pathLengthInput() {
+    return wrapper.get<HTMLInputElement>('input[aria-label="路径长度"]');
+  }
+
+  it.each([
+    ['0', { pathLen: 0 }],
+    ['2', { pathLen: 2 }],
+    ['', undefined]
+  ])('saves the path length %j and shows the saved value after reopening', async (value, expected) => {
+    const data = caProfile();
+    await open(data);
+    expect(pathLengthInput().element.value).toBe(String(initialPathLength));
+
+    await pathLengthInput().setValue(value);
+    await save();
+
+    const conf = savedConf();
+    const constraints = conf.extensions.find(
+      ({ type }: { type: string | { oid: string } }) => type === 'BasicConstraints' || (typeof type === 'object' && type.oid === '2.5.29.19')
+    );
+    expect(constraints).toMatchObject({ required: true, critical: true });
+    expect(constraints.basicConstraints).toEqual(expected);
+    if (expected === undefined) {
+      expect(constraints).not.toHaveProperty('basicConstraints');
+    }
+    wrapper.unmount();
+    await open({ ...data, conf: JSON.stringify(conf) });
+    expect(pathLengthInput().element.value).toBe(value);
+  });
+
+  it.each(['-1', '1.5', '2147483648'])('rejects the invalid path length %j', async (value) => {
+    await open(caProfile());
+    await pathLengthInput().setValue(value);
+    await save();
+
+    expect(ElMessage.error).toHaveBeenCalledWith('路径长度必须为 0 到 2147483647 的整数');
+    expect(modifyProfile).not.toHaveBeenCalled();
+  });
 });
 
 describe('editable CA maximum validity', () => {
@@ -428,6 +548,32 @@ it('shows all KU and EKU choices and restores required flags for reselected lega
   expect(row('代码签名').get<HTMLInputElement>('input').element.checked).toBe(true);
 });
 
+it('keeps the full KU and EKU lists when a template uses type names and mixed optional usage formats', async () => {
+  const data = tlsServerFixture();
+  const conf = JSON.parse(data.conf);
+  conf.extensions = [
+    { type: { name: 'KeyUsage' }, keyUsage: { usages: [{ required: ['digitalSignature'] }, 'keyAgreement'] } },
+    { type: { name: 'ExtendedKeyUsage' }, extendedKeyUsage: { required: ['serverAuth'], usages: ['1.3.6.1.5.5.7.3.2'] } }
+  ];
+  await open({ ...data, conf: JSON.stringify(conf) });
+  const grids = wrapper.findAll('.keyusage-grid');
+  expect(grids.map((grid) => grid.findAll('.keyusage-checkbox-item').length)).toEqual([9, 10]);
+  for (const label of ['密钥协商', '客户端身份验证']) {
+    const row = wrapper.findAll('.keyusage-checkbox-item').find((item) => item.get('label').text() === label)!;
+    expect(row.get<HTMLInputElement>('input').element.checked).toBe(true);
+  }
+  await save();
+  const saved = savedConf();
+  expect(saved.extensions[0].keyUsage.usages).toMatchObject([
+    { value: 'digitalSignature', required: true },
+    { value: 'keyAgreement', required: false }
+  ]);
+  expect(saved.extensions[1].extendedKeyUsage.usages).toMatchObject([
+    { value: 'serverAuth', required: true },
+    { value: 'clientAuth', required: false }
+  ]);
+});
+
 it('shows all EKUs without recommendations for a root CA template', async () => {
   const data = fixture('10y', true);
   const conf = JSON.parse(data.conf);
@@ -455,4 +601,108 @@ it('lets TLS server profiles select and require non-repudiation', async () => {
     { value: 'digitalSignature', required: true },
     { value: 'nonRepudiation', required: true }
   ]);
+});
+
+describe('editing an existing server double-certificate profile', () => {
+  it.each([
+    { role: 'SIGNING', name: 'TLS服务器证书模板', pairedProfileId: 6, usageLabel: '不可否认性', usage: 'nonRepudiation' },
+    { role: 'ENCRYPTION', name: 'TLS服务器加密证书模板', pairedProfileId: 5, usageLabel: '密钥协商', usage: 'keyAgreement' }
+  ])('keeps pairing and DNS SAN mapping when saving KU and EKU for $role', async ({ role, name, pairedProfileId, usageLabel, usage }) => {
+    const profileCategory = role === 'SIGNING' ? 'DUAL_SIGN' : 'DUAL_ENC';
+    const data = { ...tlsServerFixture(), name, profileCategory, pairedProfileId };
+    const conf = JSON.parse(data.conf);
+    const dualCert = { pairName: 'tls-server-dual', pairDisplayName: 'TLS服务器双证书', role, pairedProfileId };
+    conf.dualCert = dualCert;
+    if (role === 'SIGNING') {
+      conf.subject[0] = { type: 'commonName', minOccurs: 1, toSAN: 'DNSName' };
+    } else {
+      conf.subject = { rdns: [{ ...conf.subject[0], toSAN: 'DNSName' }] };
+      conf.extensions[0].keyUsage.usages = [{ value: 'keyEncipherment', required: true }];
+    }
+    data.conf = JSON.stringify(conf);
+
+    await open(data);
+    const ku = wrapper.findAll('.keyusage-checkbox-item').find((item) => item.text().includes(usageLabel));
+    const [allowed, required] = ku!.findAll<HTMLInputElement>('input[type="checkbox"]');
+    await allowed.setValue(true);
+    await required.setValue(true);
+    const eku = wrapper.findAll('.keyusage-checkbox-item').find((item) => item.text().includes('客户端身份验证'));
+    await eku!.get('input[type="checkbox"]').setValue(false);
+    await save();
+
+    const saved = savedConf();
+    expect(vi.mocked(modifyProfile).mock.calls[0][0].co).toMatchObject({ profileCategory, pairedProfileId });
+    expect(saved.dualCert).toEqual(dualCert);
+    expect(saved.subject).toContainEqual(expect.objectContaining({ type: expect.objectContaining({ oid: '2.5.4.3' }), toSAN: 'DNSName' }));
+    expect(saved.extensions[0].keyUsage.usages).toContainEqual(expect.objectContaining({ value: usage, required: true }));
+    expect(saved.extensions[1].extendedKeyUsage.usages).toMatchObject([{ value: 'serverAuth', required: true }]);
+  });
+
+  it('retains the existing stable pair name when saving a combination template', async () => {
+    const dualCert = {
+      pairName: 'tls-server-dual',
+      pairDisplayName: 'TLS服务器双证书',
+      pairDescription: '站点配对说明',
+      signProfileId: 5,
+      encProfileId: 6
+    };
+    await open({ id: '14', name: '服务器双证书组合', type: 'DualEntity', conf: JSON.stringify({ certLevel: 'DualEntity', dualCert }) });
+    await save();
+    expect(savedConf().dualCert).toEqual(dualCert);
+  });
+});
+
+describe('fixed custom certificate extensions', () => {
+  const oid = '1.3.6.1.4.1.45522.900.1';
+
+  it('adds a fixed value and reopens the saved configuration', async () => {
+    await open();
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '添加扩展')!
+      .trigger('click');
+    const extension = wrapper.findAll('.extension-item').at(-1)!;
+    await extension.get('select').setValue('Custom');
+    await extension.get('input[aria-label="扩展名称"]').setValue('系统编号');
+    await extension.get('input[aria-label="扩展 OID"]').setValue(oid);
+    await extension.get('input[aria-label="模板固定值"]').setValue('系统-A');
+    await save();
+
+    const conf = savedConf();
+    expect(conf.extensions.at(-1)).toEqual({
+      type: { oid, description: '系统编号' },
+      required: true,
+      critical: false,
+      inRequest: 'forbidden',
+      constant: { type: 'UTF8', value: '系统-A' }
+    });
+
+    wrapper.unmount();
+    vi.mocked(modifyProfile).mockClear();
+    await open({ ...fixture(), conf: JSON.stringify(conf) });
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="模板固定值"]').element.value).toBe('系统-A');
+    await save();
+    expect(savedConf().extensions.at(-1)).toEqual(conf.extensions.at(-1));
+  });
+
+  it('blocks saving when an imported fixed extension duplicates an OID', async () => {
+    const data = fixture();
+    const conf = JSON.parse(data.conf);
+    conf.extensions.push({ type: oid }, { type: { oid, description: '系统编号' }, constant: { type: 'UTF8', value: '系统-A' } });
+    await open({ ...data, conf: JSON.stringify(conf) });
+
+    await save();
+    expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('OID 重复'));
+    expect(modifyProfile).not.toHaveBeenCalled();
+  });
+});
+
+it('拒绝以类型名和 OID 重复配置同一个标准扩展', async () => {
+  const data = fixture();
+  const conf = JSON.parse(data.conf);
+  conf.extensions.push({ type: 'KeyUsage', keyUsage: { usages: [{ required: ['digitalSignature'] }] } });
+  await open({ ...data, conf: JSON.stringify(conf) });
+  await save();
+  expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('OID 重复'));
+  expect(modifyProfile).not.toHaveBeenCalled();
 });

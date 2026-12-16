@@ -329,8 +329,8 @@
               </el-tab-pane>
 
               <el-tab-pane label="URI配置">
-                <el-form-item label="CPS URI" prop="cpsUri">
-                  <el-input v-model="rootCaForm.cpsUri" clearable placeholder="例如：http://ca.faw-vw.com/cps.html" />
+                <el-form-item v-if="rootCaForm.hasCertificatePolicy" label="CPS URI" prop="cpsUri">
+                  <el-input v-model="rootCaForm.cpsUri" clearable placeholder="选填" />
                 </el-form-item>
 
                 <el-form-item
@@ -675,7 +675,7 @@ import { useRouter } from 'vue-router';
 import { listProfile, listInitProfile, getProfile, initProfiles } from '@/api/ca/profile';
 import { listSigner, saveSigner, removeSigner, modifySigner } from '@/api/ca/signer';
 import { getTenant } from '@/api/system/tenant';
-import { genRootCa, importExternalCert, issueAdminCert, deleteAllRootCa } from '@/api/ca/root';
+import { genRootCa, importExternalCert, issueAdminCert } from '@/api/ca/root';
 import { getInitStatus, completeInit, initAdmin as submitInitAdmin } from '@/api/ca/init';
 import { useUserStore } from '@/store/modules/user';
 import { useTagsViewStore } from '@/store/modules/tagsView';
@@ -683,6 +683,8 @@ import X509Cert from '@/components/X509Cert/index.vue';
 import CertProfile from '@/components/CertProfile/index.vue';
 import Agreement from '@/components/Agreement/index.vue';
 import CertSubject, { typeMapping, sortSubjectItems } from '@/components/CertSubject/index.vue';
+import { formatRootCaSubject } from '@/utils/ca/issue-subject';
+import { hasRootCertificatePolicy } from '@/utils/ca/root-profile';
 import { parseJson, parseKeyAlgorithms } from '@/utils/json';
 const { proxy } = getCurrentInstance() as ComponentInternalInstance;
 const userStore = useUserStore();
@@ -1029,14 +1031,14 @@ watch(active, async (newActive) => {
 
     // Ensure subjectItems is at least initialized with basic structure if still empty
     if (!rootCaForm.subjectItems || rootCaForm.subjectItems.length === 0) {
-      rootCaForm.subjectItems = sortSubjectItems([
-        { type: 'country', value: '', minOccurs: 0 },
-        { type: 'organization', value: '', minOccurs: 0 },
+      rootCaForm.subjectItems = [
+        { type: 'commonName', value: '', minOccurs: 1 },
         { type: 'organizationalUnit', value: '', minOccurs: 0 },
+        { type: 'organization', value: '', minOccurs: 0 },
         { type: 'domainComponent', value: '', minOccurs: 0, maxOccurs: 2 },
         { type: 'domainComponent', value: '', minOccurs: 0, maxOccurs: 2 },
-        { type: 'commonName', value: '', minOccurs: 1 }
-      ]);
+        { type: 'country', value: '', minOccurs: 0 }
+      ];
     }
   }
   if (newActive === 4) {
@@ -1189,11 +1191,12 @@ const rootCaForm = reactive({
   nextCrlNo: 1,
 
   // URIs
-  cpsUri: 'http://ca.faw-vw.com/cps.html',
-  cacertUris: [{ value: 'https://myorg.org/rootca1.der' }],
-  crlUris: [{ value: 'https://localhost:8081/dummy/crl/?type=crl&name=rootca1' }],
+  hasCertificatePolicy: false,
+  cpsUri: '',
+  cacertUris: [{ value: '' }],
+  crlUris: [{ value: '' }],
   deltaCrlUris: [{ value: '' }],
-  ocspUris: [{ value: 'https://localhost:8080/ocsp/responder1' }],
+  ocspUris: [{ value: '' }],
 
   // Advanced
   snSize: 20,
@@ -1238,6 +1241,10 @@ const loadProfileToForm = async (id: string | number, form: any, defaultValues?:
     // 初始化接口返回后端已校验的标准 JSON；不要用正则删除注释，避免破坏 http:// 等 URI。
     const parseConf = (confStr: string) => JSON.parse(confStr);
     const conf = typeof profile.conf === 'string' ? parseConf(profile.conf) : profile.conf;
+    if (form === rootCaForm) {
+      rootCaForm.hasCertificatePolicy = hasRootCertificatePolicy(conf?.extensions);
+      if (!rootCaForm.hasCertificatePolicy) rootCaForm.cpsUri = '';
+    }
     if (conf) {
       // 1. Subject Items
       if (conf.subject) {
@@ -1273,7 +1280,7 @@ const loadProfileToForm = async (id: string | number, form: any, defaultValues?:
             });
           }
         });
-        form.subjectItems = sortSubjectItems(items);
+        form.subjectItems = form === rootCaForm ? items.reverse() : sortSubjectItems(items);
       }
 
       // 2. Profile Name
@@ -1571,9 +1578,6 @@ const handleGenerateAdminCert = async () => {
     const skf = await getSkfClient();
 
     // 1. 验证 PIN 并生成 CSR
-    ElMessage.info({ message: '正在验证 PIN...', duration: 2000 });
-    await skf.checkPIN(`${adminForm.provider}/${adminForm.device}/${adminForm.appName}`, adminForm.pin);
-
     ElMessage.info({ message: '正在从 USBKey 生成 CSR (可能需要几秒，请留意 Key 上的指示)...', duration: 5000 });
     const subject = adminForm.subjectItems
       .filter((item: any) => item.value)
@@ -1592,7 +1596,8 @@ const handleGenerateAdminCert = async () => {
       subject,
       keyType,
       keyLength,
-      adminForm.containerName
+      adminForm.containerName,
+      adminForm.pin
     );
 
     // 2. 调用后端接口签发证书
@@ -1617,7 +1622,8 @@ const handleGenerateAdminCert = async () => {
       adminForm.appName,
       csrRes.container,
       true, // isSign
-      signedCertPem
+      signedCertPem,
+      adminForm.pin
     );
 
     adminCertPem.value = signedCertPem;
@@ -1767,9 +1773,6 @@ const handleGenerateAuditorCert = async () => {
     const skf = await getSkfClient();
 
     // 1. 验证 PIN 并生成 CSR
-    ElMessage.info({ message: '正在验证 PIN...', duration: 2000 });
-    await skf.checkPIN(`${auditorForm.provider}/${auditorForm.device}/${auditorForm.appName}`, auditorForm.pin);
-
     ElMessage.info({ message: '正在从 USBKey 生成 CSR (可能需要几秒，请留意 Key 上的指示)...', duration: 5000 });
     const subject = auditorForm.subjectItems
       .filter((item: any) => item.value)
@@ -1788,7 +1791,8 @@ const handleGenerateAuditorCert = async () => {
       subject,
       keyType,
       keyLength,
-      auditorForm.containerName
+      auditorForm.containerName,
+      auditorForm.pin
     );
 
     // 2. 调用后端接口签发证书
@@ -1813,7 +1817,8 @@ const handleGenerateAuditorCert = async () => {
       auditorForm.appName,
       csrRes.container,
       true, // isSign
-      signedCertPem
+      signedCertPem,
+      auditorForm.pin
     );
 
     auditorCertPem.value = signedCertPem;
@@ -1948,13 +1953,7 @@ const next = async () => {
               signerId: rootCaForm.signerId,
               name: rootCaForm.name,
               rootcaProfile: rootCaForm.rootcaProfileName || 'RootCA证书模板',
-              subject: rootCaForm.subjectItems
-                .filter((item: any) => item.value)
-                .map((item: any) => {
-                  const key = typeMapping[item.type as keyof typeof typeMapping]?.key || item.type;
-                  return `${key}=${item.value}`;
-                })
-                .join(','),
+              subject: formatRootCaSubject(rootCaForm.subjectItems),
               algo: rootCaForm.algo,
               signerType: rootCaForm.signerType,
               keyIndex: rootCaForm.keyIndex,
@@ -1967,7 +1966,7 @@ const next = async () => {
               snLen: rootCaForm.snSize,
               nextCrlNumber: rootCaForm.nextCrlNo,
               crlControl: crlControlArr.join(','),
-              cpsUri: rootCaForm.cpsUri?.trim() || undefined,
+              cpsUri: rootCaForm.hasCertificatePolicy ? rootCaForm.cpsUri.trim() || undefined : undefined,
               caCertUris: rootCaForm.cacertUris.map((u) => u.value).filter((v) => v),
               crlUris: rootCaForm.crlUris.map((u) => u.value).filter((v) => v),
               deltaCrlUris: rootCaForm.deltaCrlUris.map((u) => u.value).filter((v) => v),
@@ -1991,7 +1990,7 @@ const next = async () => {
                 await updateTenantStep();
               }
             } else {
-              const res = await genRootCa({ co: reqData });
+              const res = await genRootCa({ co: { ...reqData, keepSubjectOrder: true } });
               if (res.data && res.data.cert) {
                 generatedRootCaPem.value = formatToPem(res.data.cert);
                 showGeneratedRootCaDialog.value = true;

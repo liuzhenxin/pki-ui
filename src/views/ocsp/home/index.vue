@@ -1,5 +1,6 @@
 <template>
-  <div class="ocsp-home">
+  <OcspDashboard v-if="auth.hasPermi('ocsp:dashboard')" />
+  <div v-else class="ocsp-home">
     <header>
       <span class="eyebrow">OCSP</span>
       <h1>在线证书状态服务</h1>
@@ -35,30 +36,11 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue';
-import { useRouter } from 'vue-router';
-import { usePermissionStore } from '@/store/modules/permission';
-import type { RouteRecordRaw } from 'vue-router';
-const router = useRouter();
-const permissions = usePermissionStore();
-const entries = computed(() => {
-  const result: Array<{ title: string; path: string }> = [];
-  const walk = (routes: RouteRecordRaw[], base = '') => {
-    for (const route of routes) {
-      if (route.hidden) continue;
-      const path = route.path.startsWith('/') ? route.path : (base + '/' + route.path).replace(/\/+/g, '/');
-      if (route.children?.length) walk(route.children, path);
-      else if (route.meta?.title) result.push({ title: String(route.meta.title), path });
-    }
-  };
-  walk(permissions.getSidebarRoutes());
-  return result;
-});
-const findEntry = (title: string) => entries.value.find((entry) => entry.title === title);
-const openEntry = (title: string) => {
-  const entry = findEntry(title);
-  if (entry) void router.push(entry.path);
-};
+import auth from '@/plugins/auth';
+import { defineAsyncComponent } from 'vue';
+const OcspDashboard = defineAsyncComponent(() => import('../dashboard/index.vue'));
+import { useOcspNavigation } from '@/utils/useOcspNavigation';
+const { findEntry, openEntry } = useOcspNavigation();
 const features = [
   {
     title: '证书状态响应',

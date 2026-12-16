@@ -23,6 +23,7 @@ const loadSetup = (
     if (name === '@/plugins/auth') return { default: { hasPermi } };
     if (name === '@/utils/ocspSignerPolicy') return { signerPolicyLabel };
     if (name === '@/utils/ocspPresentation') return presentation;
+    if (name === '@/utils/useOcspNavigation') return { useOcspNavigation: () => ({ findEntry: () => undefined, openEntry: vi.fn() }) };
     if (name === 'vue-router') return { useRouter: () => ({}), useRoute: () => ({ query: {} }) };
     if (name === 'element-plus')
       return { ElMessage: { warning: vi.fn(), error: vi.fn(), success: vi.fn() }, ElMessageBox: { confirm: vi.fn().mockResolvedValue(true) } };
@@ -57,7 +58,7 @@ describe('real OCSP dashboard loading', () => {
     });
     expect(page.statCards.value.map(({ value }) => value)).toEqual(['—', '—', '—', '—']);
     await page.loadSummary();
-    expect(page.statCards.value.map(({ value }) => value)).toEqual([requestCount, '—', 0, 1]);
+    expect(page.statCards.value.map(({ value }) => value)).toEqual([requestCount, '—', 0, 0]);
     expect(page.statCards.value[1].unit).toBeUndefined();
     expect(page.hasTrend.value).toBe(false);
     expect(page.hasStatusBreakdown.value).toBe(false);
@@ -119,16 +120,16 @@ describe('real signer diagnostic handler', () => {
   });
 });
 describe('real OCSP ID submission handlers', () => {
-  it('generates and imports signing material without a CA or responder ID', async () => {
+  it.each([{ unassignedOnly: true }, { creating: true }])('protects existing signing material when preparing a new signer %o', async (mode) => {
     const generateOcspResponderCsr = vi.fn().mockResolvedValue({ csrPending: true, csrPem: 'certificate request' });
     const importOcspResponderCertificate = vi.fn().mockResolvedValue({ signerCert: 'public certificate' });
     const panel = loadSetup(
       'views/ocsp/components/ResponderCsrPanel.vue',
       { generateOcspResponderCsr, importOcspResponderCertificate },
-      { name: 'prepared', signerType: 'SOFTWARE', certSource: 'CSR', unassignedOnly: true }
+      { name: 'prepared', signerType: 'SOFTWARE', certSource: 'CSR', ...mode }
     );
     await panel.generateCsr();
-    expect(generateOcspResponderCsr.mock.calls[0][0]).toMatchObject({ name: 'prepared', unassignedOnly: true });
+    expect(generateOcspResponderCsr.mock.calls[0][0]).toMatchObject({ name: 'prepared', organization: 'OCSP', unassignedOnly: true });
     expect(generateOcspResponderCsr.mock.calls[0][0]).not.toHaveProperty('caId');
     panel.issuedPem.value = 'public certificate';
     await panel.importCertificate();
@@ -138,6 +139,17 @@ describe('real OCSP ID submission handlers', () => {
       certificateChainPem: undefined,
       unassignedOnly: true
     });
+  });
+
+  it('keeps a custom CSR organization local to the current responder form', async () => {
+    const generateOcspResponderCsr = vi.fn().mockResolvedValue({});
+    const openForm = () =>
+      loadSetup('views/ocsp/components/ResponderCsrPanel.vue', { generateOcspResponderCsr }, { name: 'new', creating: true, certSource: 'CSR' });
+    const panel = openForm();
+    panel.csrForm.organization = 'Example Org';
+    await panel.generateCsr();
+    expect(generateOcspResponderCsr).toHaveBeenCalledWith(expect.objectContaining({ organization: 'Example Org' }));
+    expect(openForm().csrForm.organization).toBe('OCSP');
   });
 
   it('opens the standalone material drawer without loading service CAs', async () => {
@@ -152,23 +164,51 @@ describe('real OCSP ID submission handlers', () => {
     expect(listServiceCaDrafts).not.toHaveBeenCalled();
   });
 
-  it('offers registered service CA IDs when creating a responder without defaulting to CA 1', async () => {
-    const listServiceCaDrafts = vi.fn().mockResolvedValue([{ caId: largeId }, { caId: '42' }, { caId: largeId }]);
-    const page = loadSetup('views/ocsp/responder/index.vue', { listServiceCaDrafts });
+  it('creates and edits without loading or submitting CA bindings, even after editing a bound responder', async () => {
+    const listServiceCaDrafts = vi.fn();
+    const getOcspResponder = vi.fn().mockResolvedValue({ id: 7, caId: largeId, status: 'ACTIVE', signerType: 'SOFTWARE', signerCert: 'cert' });
+    const updateOcspResponder = vi.fn();
+    const createOcspResponder = vi.fn();
+    const page = loadSetup('views/ocsp/responder/index.vue', {
+      listServiceCaDrafts,
+      getOcspResponder,
+      updateOcspResponder,
+      createOcspResponder,
+      pageOcspResponders: vi.fn().mockResolvedValue({ records: [], total: 0 }),
+      listUnassignedOcspSignerMaterials: vi.fn().mockResolvedValue([])
+    });
+    page.formRef.value = { validate: vi.fn().mockResolvedValue(true) };
+    await page.openEdit({ id: 7 });
+    await page.submit();
+    expect(updateOcspResponder.mock.calls[0][0]).toBe(7);
+    expect(updateOcspResponder.mock.calls[0][1]).not.toHaveProperty('caId');
     await page.openEdit();
-    expect(page.form.caId).toBe('');
-    expect(page.caOptions.value).toEqual([largeId, '42']);
-    expect(page.editVisible.value).toBe(true);
+    expect(page.rules).not.toHaveProperty('caId');
+    Object.assign(page.form, { name: 'independent', signerCert: 'cert', signerType: 'HSM' });
+    await page.submit();
+    expect(createOcspResponder.mock.calls[0][0]).toMatchObject({ name: 'independent', signerType: 'HSM', signerCert: 'cert' });
+    expect(createOcspResponder.mock.calls[0][0]).not.toHaveProperty('caId');
+    expect(createOcspResponder.mock.calls[0][0]).not.toHaveProperty('status');
+    expect(listServiceCaDrafts).not.toHaveBeenCalled();
   });
 
-  it('retains the existing CA for an older responder when editing', async () => {
-    const listServiceCaDrafts = vi.fn().mockResolvedValue([]);
-    const getOcspResponder = vi.fn().mockResolvedValue({ id: '7', caId: largeId, signerType: 'SOFTWARE' });
-    const page = loadSetup('views/ocsp/responder/index.vue', { listServiceCaDrafts, getOcspResponder });
-    await page.openEdit({ id: '7' });
-    expect(page.form.caId).toBe(largeId);
-    expect(page.caOptions.value).toContain(largeId);
+  it('does not query a source or run CA diagnostics for an unbound responder', async () => {
+    const unexpected = vi.fn();
+    const page = loadSetup('views/ocsp/components/ResponderDetail.vue', {
+      getOcspResponder: vi.fn().mockResolvedValue({ id: 1, status: 'UNBOUND', caId: null }),
+      getOcspCaStatusSource: unexpected,
+      getOcspStatusSource: unexpected,
+      previewOcspRouting: unexpected,
+      queryOcspCertStatus: unexpected
+    });
+    await page.load();
+    expect(page.responder.value.status).toBe('UNBOUND');
+    await page.diagnose();
+    page.statusForm.serialNumber = 'ab';
+    await page.queryStatus();
+    expect(unexpected).not.toHaveBeenCalled();
   });
+
   it('loads service CA drafts without requesting legacy sources', async () => {
     const listServiceCaDrafts = vi.fn().mockResolvedValue([{ caId: largeId, version: 1 }]);
     const listOcspCaStatusSources = vi.fn();
@@ -385,6 +425,29 @@ describe('OCSP loading failures and recovery', () => {
     expect(page.running.value).toBeUndefined();
     expect(getOcspMonitoringSummary).toHaveBeenCalledTimes(2);
   });
+  it('checks mirror health and clears the selected CA cache without requiring a sample serial', async () => {
+    const publicationHealth = vi.fn().mockResolvedValue({ state: 'STALE', ready: false, ageSeconds: 91 });
+    const clearCaCache = vi.fn().mockResolvedValue(true);
+    const page = loadSetup('views/ocsp/status/index.vue', { publicationHealth, clearCaCache });
+    page.form.caId = largeId;
+    await page.inspectSource();
+    expect(publicationHealth).toHaveBeenCalledWith(largeId);
+    expect(page.health.value).toMatchObject({ state: 'STALE', ageSeconds: 91 });
+    await page.clearSelected();
+    expect(clearCaCache).toHaveBeenCalledWith(largeId);
+    page.form.caId = 'invalid';
+    await page.clearSelected();
+    expect(clearCaCache).toHaveBeenCalledTimes(1);
+  });
+  it('discards a mirror health reply after switching the selected CA', async () => {
+    const publicationHealth = vi.fn().mockResolvedValue({ state: 'READY', ready: true });
+    const page = loadSetup('views/ocsp/status/index.vue', { publicationHealth });
+    page.form.caId = largeId;
+    const pending = page.inspectSource();
+    page.form.caId = '10';
+    await pending;
+    expect(page.health.value).toBeUndefined();
+  });
   it('loads named issuing CA options, deduplicates IDs and submits the selected ID intact', async () => {
     const listServiceCaDrafts = vi.fn().mockResolvedValue([{ caId: largeId }]);
     const listOcspCaStatusSources = vi.fn().mockResolvedValue([{ caId: largeId }, { caId: Number(largeId) }]);
@@ -467,4 +530,167 @@ describe('OCSP loading failures and recovery', () => {
     const source = readFileSync(new URL('../../src/views/ocsp/status/index.vue', import.meta.url), 'utf8');
     expect(source).not.toContain('result.cacheHit');
   });
+});
+
+describe('OCSP operations console', () => {
+  it('keeps a single consistent page sequence across materials and responders', async () => {
+    const pageOcspResponders = vi.fn(async ({ pageNum, pageSize }) => ({
+      total: 4,
+      records: ['a', 'b', 'c', 'd'].slice((pageNum - 1) * pageSize, pageNum * pageSize).map((name) => ({ name, status: 'ACTIVE' }))
+    }));
+    const page = loadSetup('views/ocsp/responder/index.vue', { pageOcspResponders });
+    page.signingMaterials.value = [{ name: 'csr', status: 'PENDING' }];
+    page.query.pageSize = 2;
+    const seen: string[] = [];
+    for (const num of [1, 2, 3]) {
+      page.query.pageNum = num;
+      await page.getList();
+      seen.push(...page.rows.value.map((row) => row.name));
+    }
+    expect(seen).toEqual(['csr', 'a', 'b', 'c', 'd']);
+    expect(page.total.value).toBe(5);
+    page.query.status = 'PENDING';
+    await page.getList();
+    expect(page.query.pageNum).toBe(1);
+    expect(page.rows.value[0].name).toBe('csr');
+    expect(page.total.value).toBe(1);
+  });
+  it('does not reuse software signing configuration or certificates when switching modes', async () => {
+    const page = loadSetup('views/ocsp/responder/index.vue', {});
+    await page.openEdit();
+    expect(page.creationMode.value).toBe('CSR');
+    page.creationMode.value = 'PEM';
+    page.chooseMode();
+    expect(page.form.signerType).toBe('SOFTWARE');
+    expect(page.certSource.value).toBe('PEM');
+    page.form.signerCert = 'fixture';
+    page.creationMode.value = 'HSM';
+    page.chooseMode();
+    expect(page.form.signerConf).toBe('');
+    expect(page.form.signerCert).toBe('');
+    expect(page.form.signerType).toBe('HSM');
+  });
+  it('distinguishes expired, 30-day and unavailable expiry metadata', () => {
+    const now = Date.UTC(2026, 0, 1);
+    expect(presentation.certificateExpiry(undefined, now).label).toBe('');
+    expect(presentation.certificateExpiry('2025-12-31T23:59:59Z', now).type).toBe('danger');
+    expect(presentation.certificateExpiry('2026-01-31T00:00:00Z', now).type).toBe('warning');
+    expect(presentation.certificateExpiry('2026-01-31T00:00:01Z', now).label).toBe('');
+  });
+  it('uses the published responder for source inspection when the candidate is different', async () => {
+    const legacy = vi.fn();
+    const row = {
+      caId: largeId,
+      version: 3,
+      responderId: '2',
+      sourceType: 'DB',
+      publishedVersion: 1,
+      publishedResponderId: '1',
+      publishedSourceType: 'LDAP',
+      issuerSubject: 'CN=Issuer',
+      publishedResponderName: 'live'
+    };
+    const api = {
+      getOcspResponder: vi.fn().mockResolvedValue({ id: 2, caId: largeId, status: 'STAGED' }),
+      listServiceCaDrafts: vi.fn().mockResolvedValue([row]),
+      getOcspCaStatusSource: legacy,
+      getOcspStatusSource: legacy
+    };
+    const page = loadSetup('views/ocsp/components/ResponderDetail.vue', api, { id: 2 });
+    await page.load();
+    expect(page.managed.value).toMatchObject({ publishedResponderId: '1', publishedSourceType: 'LDAP', sourceType: 'DB' });
+    expect(legacy).not.toHaveBeenCalled();
+    const ca = loadSetup('views/ocsp/ca-source/index.vue', api);
+    await ca.refresh();
+    expect(ca.caNames.value[largeId]).toBe('CN=Issuer');
+    ca.caSearch.value = 'live';
+    expect(ca.filteredRows.value).toHaveLength(1);
+  });
+  it('keeps monitoring failures separate from request counts and draft totals', async () => {
+    const page = loadSetup('views/ocsp/dashboard/index.vue', {
+      getOcspDashboardSummary: vi
+        .fn()
+        .mockResolvedValue({ requestCount: 10, successCount: 8, unknownCount: 5, activeResponderCount: 1, responders: [{ status: 'UNBOUND' }] }),
+      listServiceCaDrafts: vi.fn().mockResolvedValue([{ version: 2, publishedVersion: 1 }, { version: 1 }]),
+      listOcspAlerts: vi.fn().mockRejectedValue(new Error('offline'))
+    });
+    await page.loadSummary();
+    expect(page.alerts.value).toBeUndefined();
+    expect(page.enabledCount.value).toBe(1);
+    expect(page.pendingDrafts.value).toBe(2);
+    expect(page.unbound.value).toBe(1);
+    expect(page.statCards.value[2].value).toBe(2);
+  });
+  it('links only unambiguous component keys and retains large IDs in log filters', () => {
+    const monitor = loadSetup('views/ocsp/components/MonitoringPanel.vue', {});
+    expect(monitor.alertTarget({ componentType: 'SOURCE', componentKey: 'ca-12-vs-ca-13' })).toEqual({});
+    const target = monitor.alertTarget({ componentType: 'SIGNER', componentKey: 'responder-' + largeId });
+    expect(target).toEqual({ responderId: largeId });
+    const log = loadSetup('views/ocsp/log/index.vue', { pageOcspRequestLogs: vi.fn().mockResolvedValue({ records: [], total: 0 }) });
+    log.applyFilters({ ...target, range: '1h', certStatus: 'UNKNOWN' });
+    expect(log.buildQry()).toMatchObject({ responderId: largeId, certStatus: 'UNKNOWN', requestTimeFrom: expect.any(String) });
+  });
+  it('never saves defaults after a failed runtime settings read', async () => {
+    const saveOcspRuntimeConfig = vi.fn();
+    const page = loadSetup('views/ocsp/config/index.vue', {
+      getOcspRuntimeConfig: vi.fn().mockRejectedValue(new Error('offline')),
+      saveOcspRuntimeConfig
+    });
+    await page.load();
+    await page.save();
+    expect(page.loadError.value).toBe(true);
+    expect(saveOcspRuntimeConfig).not.toHaveBeenCalled();
+  });
+});
+
+it('ignores a stale pending CSR read after changing responder names', async () => {
+  let complete!: (result: unknown) => void;
+  const getOcspResponderCsr = vi
+    .fn()
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        complete = resolve;
+      })
+    )
+    .mockResolvedValueOnce({ csrPending: true, csrPem: 'second' });
+  const props = { name: 'first', signerType: 'SOFTWARE', certSource: 'CSR' };
+  const panel = loadSetup('views/ocsp/components/ResponderCsrPanel.vue', { getOcspResponderCsr }, props);
+  const pending = panel.loadPending();
+  props.name = 'second';
+  await panel.loadPending();
+  complete({ csrPending: true, csrPem: 'first' });
+  await pending;
+  expect(panel.csr.csrPem).toBe('second');
+});
+
+it('resolves only visible menu paths and keeps association IDs as text', () => {
+  const source = readFileSync(new URL('../../src/utils/useOcspNavigation.ts', import.meta.url), 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const push = vi.fn();
+  const exports: any = {};
+  const routes = [
+    { path: '/hidden', hidden: true, children: [{ path: 'logs', meta: { title: '请求日志' } }] },
+    { path: '/admin', children: [{ path: 'ca', meta: { title: '按 CA 配置' } }] },
+    { path: '/alerts', children: [{ path: '', meta: { title: '运行监控' } }] }
+  ];
+  new Function('require', 'exports', code)((name: string) => {
+    if (name === 'vue') return vue;
+    if (name === 'vue-router') return { useRouter: () => ({ push }) };
+    return { usePermissionStore: () => ({ getSidebarRoutes: () => routes }) };
+  }, exports);
+  const nav = exports.useOcspNavigation();
+  nav.openEntry('请求日志');
+  expect(push).not.toHaveBeenCalled();
+  nav.openEntry('按 CA 配置', { responderId: largeId });
+  expect(push).toHaveBeenCalledWith({ path: '/admin/ca', query: { responderId: largeId } });
+  expect(nav.findEntry('运行监控').path).toBe('/alerts');
+});
+
+it('exposes the matched alert targets through permission-aware table actions', () => {
+  const source = readFileSync(new URL('../../src/views/ocsp/components/MonitoringPanel.vue', import.meta.url), 'utf8');
+  const template = parse(source).descriptor.template!.content;
+  expect(template).toContain("findEntry('请求日志')");
+  expect(template).toContain("openEntry('请求日志', alertTarget(row))");
+  expect(template).toContain("openEntry('诊断工具', alertTarget(row))");
+  expect(template).toContain("openEntry('响应者管理', { id: alertTarget(row).responderId })");
 });

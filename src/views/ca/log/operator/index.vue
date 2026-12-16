@@ -9,7 +9,7 @@
               <el-icon :size="28"><Document /></el-icon>
             </div>
             <div class="stat-info">
-              <div class="stat-value">{{ statistics.total }}</div>
+              <div class="stat-value">{{ statistics?.total ?? '—' }}</div>
               <div class="stat-label">操作总数</div>
             </div>
           </div>
@@ -22,7 +22,7 @@
               <el-icon :size="28"><SuccessFilled /></el-icon>
             </div>
             <div class="stat-info">
-              <div class="stat-value">{{ statistics.success }}</div>
+              <div class="stat-value">{{ statistics?.success ?? '—' }}</div>
               <div class="stat-label">成功</div>
             </div>
           </div>
@@ -35,7 +35,7 @@
               <el-icon :size="28"><CircleCloseFilled /></el-icon>
             </div>
             <div class="stat-info">
-              <div class="stat-value">{{ statistics.fail }}</div>
+              <div class="stat-value">{{ statistics?.fail ?? '—' }}</div>
               <div class="stat-label">失败</div>
             </div>
           </div>
@@ -48,7 +48,7 @@
               <el-icon :size="28"><Timer /></el-icon>
             </div>
             <div class="stat-info">
-              <div class="stat-value">{{ statistics.avgTime }}ms</div>
+              <div class="stat-value">{{ formatDuration(statistics?.avgTime) }}</div>
               <div class="stat-label">平均耗时</div>
             </div>
           </div>
@@ -61,7 +61,7 @@
               <el-icon :size="28"><Timer /></el-icon>
             </div>
             <div class="stat-info">
-              <div class="stat-value">{{ statistics.successAvgTime }}ms</div>
+              <div class="stat-value">{{ formatDuration(statistics?.successAvgTime) }}</div>
               <div class="stat-label">成功平均耗时</div>
             </div>
           </div>
@@ -74,7 +74,7 @@
               <el-icon :size="28"><Timer /></el-icon>
             </div>
             <div class="stat-info">
-              <div class="stat-value">{{ statistics.failAvgTime }}ms</div>
+              <div class="stat-value">{{ formatDuration(statistics?.failAvgTime) }}</div>
               <div class="stat-label">失败平均耗时</div>
             </div>
           </div>
@@ -90,15 +90,16 @@
             <el-form-item label="操作人员" prop="operName">
               <el-input v-model="queryParams.operName" placeholder="请输入操作人员" clearable @keyup.enter="handleQuery" />
             </el-form-item>
-            <el-form-item label="系统模块" prop="title">
-              <el-input v-model="queryParams.title" placeholder="请输入系统模块" clearable @keyup.enter="handleQuery" />
+            <el-form-item label="日志类别" prop="moduleName">
+              <el-input v-model="queryParams.moduleName" placeholder="请输入日志类别" clearable @keyup.enter="handleQuery" />
             </el-form-item>
             <el-form-item label="操作名称" prop="operationName">
               <el-input v-model="queryParams.operationName" placeholder="请输入操作名称" clearable @keyup.enter="handleQuery" />
             </el-form-item>
             <el-form-item label="状态" prop="status">
               <el-select v-model="queryParams.status" placeholder="操作状态" clearable style="width: 200px">
-                <el-option v-for="dict in sys_common_status" :key="dict.value" :label="dict.label" :value="dict.value" />
+                <el-option label="成功" :value="0" />
+                <el-option label="失败" :value="1" />
               </el-select>
             </el-form-item>
             <el-form-item label="操作时间" style="width: 308px">
@@ -132,31 +133,33 @@
         </el-row>
       </template>
 
-      <el-table ref="operLogTableRef" v-loading="loading" :data="operlogList" border :default-sort="defaultSort" @sort-change="handleSortChange">
-        <el-table-column label="日志编号" align="center" prop="operId" width="180" />
-        <el-table-column label="系统模块" align="center" prop="title" :show-overflow-tooltip="true" min-width="120" />
-        <el-table-column label="操作名称" align="center" prop="operationName" min-width="140" :show-overflow-tooltip="true" />
-        <el-table-column label="操作人员" align="center" prop="operName" width="110" :show-overflow-tooltip="true" sortable="custom" />
-        <el-table-column label="操作地址" align="center" prop="operIp" width="130" :show-overflow-tooltip="true" />
+      <el-table v-loading="loading" :data="operlogList" :empty-text="listError || '暂无业务日志'" border>
+        <el-table-column label="日志编号" align="center" prop="id" width="180" />
+        <el-table-column label="日志类别" align="center" prop="moduleName" :show-overflow-tooltip="true" min-width="120" />
+        <el-table-column label="操作名称" align="center" prop="name" min-width="140" :show-overflow-tooltip="true" />
+        <el-table-column label="操作人员" align="center" prop="operator" width="110" :show-overflow-tooltip="true" />
+        <el-table-column label="操作地址" align="center" prop="ipAddress" width="130" :show-overflow-tooltip="true" />
         <el-table-column label="操作状态" align="center" prop="status" width="90">
           <template #default="scope">
-            <dict-tag :options="sys_common_status" :value="scope.row.status" />
+            <el-tag v-if="String(scope.row.status) === '0'" type="success">成功</el-tag>
+            <el-tag v-else-if="String(scope.row.status) === '1'" type="danger">失败</el-tag>
+            <span v-else>{{ scope.row.status ?? '—' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作日期" align="center" prop="operTime" width="170" sortable="custom">
+        <el-table-column label="操作日期" align="center" prop="createTime" width="170">
           <template #default="scope">
-            <span>{{ proxy.parseTime(scope.row.operTime) }}</span>
+            <span>{{ proxy.parseTime(scope.row.createTime) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="消耗时间" align="center" prop="costTime" width="100" sortable="custom">
+        <el-table-column label="消耗时间" align="center" prop="costTime" width="100">
           <template #default="scope">
-            <span>{{ scope.row.costTime }}ms</span>
+            <span>{{ formatDuration(scope.row.costTime) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" fixed="right" align="center" width="80" class-name="small-padding fixed-width">
           <template #default="scope">
             <el-tooltip content="详细" placement="top">
-              <el-button link type="primary" icon="View" @click="handleView(scope.row)" />
+              <el-button link type="primary" icon="View" aria-label="查看审计日志详情" @click="handleView(scope.row)" />
             </el-tooltip>
           </template>
         </el-table-column>
@@ -165,184 +168,125 @@
       <pagination v-show="total > 0" v-model:page="queryParams.pageNum" v-model:limit="queryParams.pageSize" :total="total" @pagination="getList" />
     </el-card>
 
-    <!-- 操作日志详细 -->
-    <OperInfoDialog ref="operInfoDialogRef" />
+    <el-dialog v-model="detailsOpen" title="操作日志详细" width="700px" append-to-body @closed="selectedLog = undefined">
+      <el-descriptions v-if="selectedLog" :column="1" border>
+        <el-descriptions-item label="日志类别">{{ selectedLog.moduleName || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="操作名称">{{ selectedLog.name || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="操作人员">{{ selectedLog.operator || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="IP 地址">{{ selectedLog.ipAddress || '—' }}</el-descriptions-item>
+        <el-descriptions-item v-if="selectedLog.address" label="操作地点">{{ selectedLog.address }}</el-descriptions-item>
+        <el-descriptions-item label="请求信息">{{ selectedLog.requestType }} {{ selectedLog.uri }}</el-descriptions-item>
+        <el-descriptions-item label="操作方法">{{ selectedLog.methodName || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="操作时间">{{ proxy.parseTime(selectedLog.createTime) || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="消耗时间">{{ formatDuration(selectedLog.costTime) }}</el-descriptions-item>
+        <el-descriptions-item label="操作状态">
+          <el-tag v-if="String(selectedLog.status) === '0'" type="success">成功</el-tag>
+          <el-tag v-else-if="String(selectedLog.status) === '1'" type="danger">失败</el-tag>
+          <span v-else>{{ selectedLog.status ?? '—' }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item v-if="selectedLog.errorMessage" label="异常信息">{{ selectedLog.errorMessage }}</el-descriptions-item>
+      </el-descriptions>
+    </el-dialog>
   </div>
 </template>
 
 <script setup name="CaOperlog" lang="ts">
-import { ref, reactive, toRefs, getCurrentInstance, ComponentInternalInstance, onMounted, computed } from 'vue';
-import { ElFormInstance, ElTableInstance } from 'element-plus';
+import { ref, reactive, getCurrentInstance, ComponentInternalInstance, onMounted } from 'vue';
+import type { ElFormInstance } from 'element-plus';
 import { Document, SuccessFilled, CircleCloseFilled, Timer } from '@element-plus/icons-vue';
-import { list, statistics as queryStatistics } from '@/api/system/operlog';
-import { OperLogForm, OperLogQuery, OperLogVO } from '@/api/monitor/operlog/types';
-import OperInfoDialog from '@/views/monitor/operlog/oper-info-dialog.vue';
-
-type DateModelType = string | number | Date;
+import { getCaOperateLogStatistics, pageCaOperateLogs } from '@/api/ca/operateLog';
+import type { OperLogForm } from '@/api/system/operlog/types';
 
 const { proxy } = getCurrentInstance() as ComponentInternalInstance;
-const { sys_oper_type, sys_common_status } = toRefs<any>(proxy?.useDict('sys_oper_type', 'sys_common_status'));
-
-const operlogList = ref<OperLogVO[]>([]);
+const operlogList = ref<OperLogForm[]>([]);
 const loading = ref(true);
+const listError = ref('');
 const showSearch = ref(true);
 const total = ref(0);
-const dateRange = ref<[DateModelType, DateModelType]>(['', '']);
-const defaultSort = ref<any>({ prop: 'operTime', order: 'descending' });
-
-const operLogTableRef = ref<ElTableInstance>();
+const dateRange = ref<[string, string]>(['', '']);
 const queryFormRef = ref<ElFormInstance>();
 
-// 统计数据
-const statistics = reactive({
-  total: 0,
-  success: 0,
-  fail: 0,
-  avgTime: 0,
-  successAvgTime: 0,
-  failAvgTime: 0
-});
+interface OperateLogStatistics {
+  total: number;
+  success: number;
+  fail: number;
+  avgTime: number;
+  successAvgTime: number;
+  failAvgTime: number;
+}
 
-const data = reactive<PageData<OperLogForm, OperLogQuery>>({
-  form: {
-    operId: undefined,
-    tenantId: undefined,
-    title: '',
-    operationName: '',
-    businessType: 0,
-    businessTypes: undefined,
-    method: '',
-    requestMethod: '',
-    operatorType: 0,
-    operName: '',
-    deptName: '',
-    operUrl: '',
-    operIp: '',
-    operLocation: '',
-    operParam: '',
-    jsonResult: '',
-    status: 0,
-    errorMsg: '',
-    operTime: '',
-    costTime: 0
-  },
-  queryParams: {
-    pageNum: 1,
-    pageSize: 10,
-    operIp: '',
-    title: '',
-    operationName: '',
-    operName: '',
-    businessType: '',
-    status: '',
-    orderByColumn: defaultSort.value.prop,
-    isAsc: defaultSort.value.order
-  },
-  rules: {}
+const statistics = ref<OperateLogStatistics>();
+const queryParams = reactive({
+  pageNum: 1,
+  pageSize: 10,
+  moduleName: '',
+  operationName: '',
+  operName: '',
+  status: undefined as number | undefined
 });
-
-const { queryParams } = toRefs(data);
 
 const buildQuery = () => {
-  const query: Record<string, unknown> = {
-    pageNum: queryParams.value.pageNum,
-    pageSize: queryParams.value.pageSize,
-    name: queryParams.value.operationName || undefined,
-    moduleName: queryParams.value.title || undefined,
-    operator: queryParams.value.operName || undefined,
-    status: queryParams.value.status === '' ? undefined : queryParams.value.status
+  const [startTime, endTime] = dateRange.value ?? [];
+  return {
+    pageNum: queryParams.pageNum,
+    pageSize: queryParams.pageSize,
+    name: queryParams.operationName || undefined,
+    moduleName: queryParams.moduleName || undefined,
+    operator: queryParams.operName || undefined,
+    status: queryParams.status ?? undefined,
+    // Admin 使用 params.startTime/endTime 过滤 create_time。
+    params: startTime && endTime ? { startTime, endTime } : undefined
   };
-  if (dateRange.value?.[0] && dateRange.value?.[1]) {
-    // 后端 OperateLogPageQry 通过 params.startTime/endTime 过滤 create_time
-    query.params = {
-      startTime: dateRange.value[0],
-      endTime: dateRange.value[1]
-    };
-  }
-  return query;
 };
 
-const adaptRows = (rows: any[]): OperLogVO[] => {
-  return rows.map((row) => ({
-    operId: row.id ?? row.operId,
-    tenantId: row.tenantId,
-    title: row.moduleName ?? row.title,
-    operationName: row.name ?? row.operationName ?? '',
-    businessType: row.businessType ?? 0,
-    businessTypes: row.businessTypes,
-    method: row.methodName ?? row.method,
-    requestMethod: row.requestType ?? row.requestMethod,
-    operatorType: row.operatorType ?? 0,
-    operName: row.operator ?? row.operName,
-    deptName: row.deptName ?? '',
-    operUrl: row.uri ?? row.operUrl,
-    operIp: row.ipAddress ?? row.ip ?? row.operIp,
-    operLocation: row.address ?? row.operLocation,
-    operParam: row.requestParams ?? row.operParam,
-    jsonResult: row.jsonResult ?? '',
-    status: row.status,
-    errorMsg: row.errorMessage ?? row.errorMsg,
-    operTime: row.createTime ?? row.operTime,
-    costTime: row.costTime ?? 0
-  }));
-};
+const formatDuration = (duration?: number) => (duration == null ? '—' : duration + 'ms');
 
-/** 统计当前查询条件对应的全部日志（后端 SQL 聚合，避免仅统计当前页导致失真） */
-const loadStatistics = async () => {
-  try {
-    const statsRes = await queryStatistics(buildQuery());
-    const stats = statsRes.data || statsRes;
-    statistics.total = stats.total ?? total.value;
-    statistics.success = stats.success ?? 0;
-    statistics.fail = stats.fail ?? 0;
-    statistics.avgTime = stats.avgTime ?? 0;
-    statistics.successAvgTime = stats.successAvgTime ?? 0;
-    statistics.failAvgTime = stats.failAvgTime ?? 0;
-  } catch {
-    // 统计失败不阻塞列表展示，保持原值
-  }
-};
+let latestRequest = 0;
 
-/** 查询操作日志 */
 const getList = async () => {
+  const requestId = ++latestRequest;
+  const query = buildQuery();
   loading.value = true;
-  try {
-    const res = await list(buildQuery());
-    const page = res.data || res;
-    operlogList.value = adaptRows(page.records || page.rows || []);
-    total.value = page.total || 0;
-  } finally {
-    loading.value = false;
+  listError.value = '';
+  statistics.value = undefined;
+  const pageRequest = pageCaOperateLogs(query).catch(() => undefined);
+  const statisticsRequest = getCaOperateLogStatistics(query).catch(() => undefined);
+
+  const response = await pageRequest;
+  if (requestId !== latestRequest) return;
+
+  if (response) {
+    const page = response.data ?? response;
+    operlogList.value = page.records ?? page.rows ?? [];
+    total.value = page.total ?? 0;
+  } else {
+    operlogList.value = [];
+    total.value = 0;
+    listError.value = '业务日志查询失败，请重试';
   }
-  loadStatistics();
+  loading.value = false;
+
+  const summary = await statisticsRequest;
+  if (requestId === latestRequest) statistics.value = summary?.data ?? summary;
 };
 
-/** 搜索按钮操作 */
 const handleQuery = () => {
-  queryParams.value.pageNum = 1;
+  queryParams.pageNum = 1;
   getList();
 };
 
-/** 重置按钮操作 */
 const resetQuery = () => {
   dateRange.value = ['', ''];
   queryFormRef.value?.resetFields();
-  queryParams.value.pageNum = 1;
-  operLogTableRef.value?.sort(defaultSort.value.prop, defaultSort.value.order);
+  handleQuery();
 };
 
-/** 排序触发事件 */
-const handleSortChange = (column: any) => {
-  queryParams.value.orderByColumn = column.prop;
-  queryParams.value.isAsc = column.order;
-  getList();
-};
+const detailsOpen = ref(false);
+const selectedLog = ref<OperLogForm>();
 
-const operInfoDialogRef = ref<InstanceType<typeof OperInfoDialog>>();
-
-/** 详细按钮操作 */
-const handleView = (row: OperLogVO) => {
-  operInfoDialogRef.value.openDialog(row);
+const handleView = (row: OperLogForm) => {
+  selectedLog.value = row;
+  detailsOpen.value = true;
 };
 
 onMounted(() => {

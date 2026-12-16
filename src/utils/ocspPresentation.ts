@@ -1,6 +1,12 @@
 import { X509 } from 'jsrsasign';
 
-const responderStatusLabels: Record<string, string> = { ACTIVE: '已启用', INACTIVE: '已停用', STAGED: '待服务 CA 启用' };
+const responderStatusLabels: Record<string, string> = {
+  PENDING: '待导入证书',
+  ACTIVE: '已启用',
+  INACTIVE: '已停用',
+  STAGED: '待服务 CA 启用',
+  UNBOUND: '待关联 CA'
+};
 export const responderStatusLabel = (status?: string) => (status ? (responderStatusLabels[status] ?? status) : '未提供');
 const signerLabels: Record<string, string> = { SOFTWARE: '软件签名', HSM: '硬件签名', SDF: 'SDF 硬件签名' };
 export const signerTypeLabel = (type?: string) => signerLabels[type || ''] || type || '未提供';
@@ -38,3 +44,15 @@ export const summarizeOcspCertificate = (pem?: string, now = new Date()) => {
     return { state: '证书无法解析', subject: '-', issuer: '-', serial: '-', algorithm: '-', validity: '-' };
   }
 };
+
+export const certificateExpiry = (value?: string, now = Date.now()) => {
+  const expiry = Date.parse(value ?? '');
+  if (!Number.isFinite(expiry)) return { date: '到期日未知', label: '', type: 'info' } as const;
+  const date = new Date(expiry).toISOString().slice(0, 10);
+  const days = Math.ceil((expiry - now) / 86400000);
+  if (days <= 0) return { date, label: '已过期', type: 'danger' } as const;
+  if (days <= 30) return { date, label: days + ' 天内到期', type: 'warning' } as const;
+  return { date, label: '', type: 'info' } as const;
+};
+
+export const sourceLabel = (value?: string | null) => (value === 'DB' ? '数据库' : value || '未配置');

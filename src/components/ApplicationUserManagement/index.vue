@@ -42,14 +42,20 @@
         class="mb-4"
       />
       <el-form label-width="90px" @submit.prevent="submit">
-        <el-form-item label="用户名"><el-input v-model="form.username" :disabled="action !== 'CREATE_USER'" /></el-form-item>
+        <el-form-item label="用户名" :error="form.username ? usernameError : ''">
+          <el-input v-model="form.username" :disabled="action !== 'CREATE_USER'" placeholder="例如 manager01" />
+        </el-form-item>
         <template v-if="action === 'CREATE_USER' || action === 'UPDATE_PROFILE'">
           <el-form-item label="手机"><el-input v-model="form.mobile" /></el-form-item>
           <el-form-item label="邮箱"><el-input v-model="form.mail" /></el-form-item>
         </template>
-        <el-form-item v-if="action === 'CREATE_USER' || action === 'RESET_PASSWORD'" label="密码"
-          ><el-input v-model="form.password" type="password" show-password autocomplete="new-password"
-        /></el-form-item>
+        <el-form-item
+          v-if="needsPassword"
+          label="密码"
+          :error="form.password && !validUserPasswordLength(form.password) ? userPasswordLengthMessage : ''"
+        >
+          <el-input v-model="form.password" type="password" show-password autocomplete="new-password" :placeholder="userPasswordLengthMessage" />
+        </el-form-item>
         <el-form-item v-if="action === 'SET_STATUS'" label="状态"
           ><el-radio-group v-model="form.status"
             ><el-radio :value="0">正常</el-radio><el-radio :value="1">停用</el-radio></el-radio-group
@@ -86,7 +92,13 @@ import {
   submitUserAction,
   type ApplicationAuthorizationContext
 } from '@/api/system/applicationAuthorization';
-import { allowedCreateDepartments, canSubmitUserAction } from '@/utils/applicationAuthorization';
+import {
+  allowedCreateDepartments,
+  canSubmitUserAction,
+  usernameFormatError,
+  userPasswordLengthMessage,
+  validUserPasswordLength
+} from '@/utils/applicationAuthorization';
 const labels: Record<string, string> = {
   CREATE_USER: '新增用户',
   UPDATE_PROFILE: '修改资料',
@@ -120,11 +132,13 @@ const candidateIds = computed(() =>
 );
 const candidates = computed(() => roles.value.filter((role) => candidateIds.value.includes(String(role.id))));
 const departments = computed(() => (dialogContext.value ? allowedCreateDepartments(dialogContext.value, form.roleIds) : []));
+const needsPassword = computed(() => action.value === 'CREATE_USER' || action.value === 'RESET_PASSWORD');
+const usernameError = computed(() => (action.value === 'CREATE_USER' ? usernameFormatError(form.username) : ''));
 const canSubmit = computed(
   () =>
     canSubmitUserAction(dialogContext.value, action.value, form.roleIds, form.deptId) &&
-    ((action.value !== 'CREATE_USER' && action.value !== 'RESET_PASSWORD') || form.password.length > 0) &&
-    (action.value !== 'CREATE_USER' || form.username.trim().length > 0) &&
+    (!needsPassword.value || validUserPasswordLength(form.password)) &&
+    !usernameError.value &&
     (action.value !== 'BIND_CERTIFICATE' || !!certificate.value)
 );
 watch(departments, (ids) => {
@@ -231,7 +245,8 @@ async function submit() {
   } catch {
     visible.value = false;
     dialogContext.value = undefined;
-    ElMessage.error('操作未完成，请刷新当前权限后重新操作');
+    // 重置失败时请求拦截器已显示服务端提示，避免将密码校验失败误报为权限变更。
+    if (action.value !== 'RESET_PASSWORD') ElMessage.error('操作未完成，请刷新当前权限后重新操作');
     await load();
   } finally {
     clearSecrets();

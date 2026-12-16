@@ -6,7 +6,8 @@
           <el-option v-for="id in publisher?.rootIds" :key="id" :label="rootName(id)" :value="id" />
         </el-select>
       </el-form-item>
-      <el-form-item label="证书生效时间">
+      <el-alert v-if="mirror" type="info" title="专用表会重新同步该 CA 的全部证书，完成前 OCSP 将返回 TRY_LATER。" :closable="false" />
+      <el-form-item v-else label="证书生效时间">
         <el-date-picker
           v-model="range"
           type="datetimerange"
@@ -15,7 +16,7 @@
           :default-time="dayBounds"
         />
       </el-form-item>
-      <el-form-item label="补发方式">
+      <el-form-item v-if="!mirror" label="补发方式">
         <el-checkbox v-model="onlyMissing">跳过队列中已有成功记录的证书</el-checkbox>
       </el-form-item>
     </el-form>
@@ -55,6 +56,7 @@ const progress = ref<HistoryProgress[]>([]);
 const rootId = ref<string | number>();
 const range = ref<Date[]>();
 const dayBounds = [new Date(2000, 0, 1), new Date(2000, 0, 1, 23, 59, 59, 999)] as [Date, Date];
+const mirror = ref(false);
 const onlyMissing = ref(true);
 const busy = ref(false);
 const statusText: Record<string, string> = { RUNNING: '扫描中', COMPLETED: '扫描完成', CANCELLED: '已停止' };
@@ -70,7 +72,12 @@ function open(row: PublisherCO) {
   progress.value = [];
   rootId.value = undefined;
   range.value = undefined;
-  onlyMissing.value = true;
+  try {
+    mirror.value = row.type === 'DATABASE' && JSON.parse(row.conf || '{}').tableTemplate === 'OCSP';
+  } catch {
+    mirror.value = false;
+  }
+  onlyMissing.value = !mirror.value;
   visible.value = true;
   refresh();
 }

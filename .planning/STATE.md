@@ -35,5 +35,7 @@
 | 261113-jcp | 简化 KMC 健康事件的加密提供方文案 | 2026-11-13 | fb5d3cf | [261113-jcp-kmc](./quick/261113-jcp-kmc/) |
 | 261113-mu9 | 移除 KMC 首页密码机详情面板 | 2026-11-13 | cfdc364 | [261113-mu9-kmc](./quick/261113-mu9-kmc/) |
 | 261124-ia0 | 修复证书模板主题字段 OID 可读名称 | 2026-11-24 | — | [261124-ia0-oid](./quick/261124-ia0-oid/) |
+| 261210-dly | 修复 CA USB Key 操作的同句柄 PIN 传递 | 2026-12-10 | — | [261210-dly-ca-usb-key-pin](./quick/261210-dly-ca-usb-key-pin/) |
+| 261210-g3b | 完善 CA 双证书 CSR 的加密私钥格式选择 | 2026-12-10 | — | [261210-g3b-ca-csr](./quick/261210-g3b-ca-csr/) |
 
-Last activity: 2026-11-24 - Completed quick task 261124-ia0: 修复证书模板主题字段 OID 可读名称
+Last activity: 2026-12-10 - Completed quick task 261210-g3b

@@ -28,14 +28,14 @@
         </div></el-col
       ></el-row
     >
-    <el-tabs v-model="tab" @tab-change="load"><el-tab-pane label="打开告警" name="open" /><el-tab-pane label="历史" name="history" /></el-tabs>
+    <el-tabs v-model="tab" @tab-change="load"><el-tab-pane label="未恢复告警" name="open" /><el-tab-pane label="历史" name="history" /></el-tabs>
     <el-alert v-if="summaryError" type="error" title="监控摘要读取失败，当前状态未确认" :closable="false" class="summary-error" />
-    <el-table v-loading="loading" :data="alerts" border
+    <el-table v-loading="loading" :data="orderedAlerts" border
       ><template #empty
         ><OcspEmptyState
           v-if="!loading"
           :error="alertsError"
-          :title="alertsError ? '告警读取失败' : tab === 'history' ? '暂无历史告警' : '暂无打开告警'"
+          :title="alertsError ? '告警读取失败' : tab === 'history' ? '暂无历史告警' : '暂无未恢复告警'"
           :description="alertsError ? '请重新加载，不能将读取失败视为没有告警。' : '当前查询未返回告警记录，服务健康请结合诊断结果判断。'"
           ><el-button v-if="alertsError" @click="load">重新加载</el-button></OcspEmptyState
         ></template
@@ -45,14 +45,36 @@
         ></el-table-column
       ><el-table-column prop="code" label="代码" width="220" /><el-table-column prop="componentKey" label="组件" min-width="150" /><el-table-column
         prop="safeMessage"
-        label="安全消息"
+        label="告警内容"
         min-width="180"
       /><el-table-column label="证据" min-width="220"
         ><template #default="{ row }"
           ><span class="evidence">{{ safeEvidence(row.evidence) }}</span></template
         ></el-table-column
-      ></el-table
-    >
+      >
+      <el-table-column v-if="findEntry('请求日志') || findEntry('诊断工具') || findEntry('响应者管理')" label="排查" fixed="right" width="142">
+        <template #default="{ row }">
+          <el-button
+            v-if="alertTarget(row).responderId && findEntry('响应者管理')"
+            link
+            type="primary"
+            @click="openEntry('响应者管理', { id: alertTarget(row).responderId })"
+            >响应者</el-button
+          >
+          <el-button v-if="alertTarget(row).caId && findEntry('诊断工具')" link type="primary" @click="openEntry('诊断工具', alertTarget(row))"
+            >诊断</el-button
+          >
+          <el-button
+            v-if="findEntry('请求日志') && (alertTarget(row).caId || alertTarget(row).responderId)"
+            link
+            type="primary"
+            @click="openEntry('请求日志', alertTarget(row))"
+            >日志</el-button
+          >
+          <span v-if="!alertTarget(row).caId && !alertTarget(row).responderId">—</span>
+        </template>
+      </el-table-column>
+    </el-table>
   </el-card>
 </template>
 <script setup lang="ts">
@@ -62,6 +84,14 @@ import { ElMessage } from 'element-plus';
 import { getOcspMonitoringSummary, listOcspAlerts, runOcspMonitoring } from '@/api/ocsp/operations';
 import type { OcspAlert, OcspMonitoringSummary } from '@/api/ocsp/types';
 
+import { useOcspNavigation } from '@/utils/useOcspNavigation';
+const { findEntry, openEntry } = useOcspNavigation();
+const alertTarget = (row: OcspAlert): Record<string, string> => {
+  const match = /^(ca|responder)-([1-9]\d{0,18})$/.exec(row.componentKey || '');
+  if (match?.[1] === 'responder' && row.componentType === 'SIGNER') return { responderId: match[2] };
+  if (match?.[1] === 'ca' && row.componentType === 'SOURCE') return { caId: match[2] };
+  return {};
+};
 const actions = [
   { key: 'source-health', label: '检查来源' },
   { key: 'consistency', label: '检查一致性' },
@@ -76,10 +106,19 @@ const summary = ref<OcspMonitoringSummary>();
 const summaryError = ref(false);
 const alertsError = ref(false);
 const alerts = ref<OcspAlert[]>([]);
+const severityRank: Record<string, number> = { ERROR: 0, WARN: 1 };
+const orderedAlerts = computed(() =>
+  tab.value === 'history'
+    ? alerts.value
+    : [...alerts.value].sort(
+        (a, b) =>
+          (severityRank[a.severity || ''] ?? 2) - (severityRank[b.severity || ''] ?? 2) || (b.lastSeenTime || '').localeCompare(a.lastSeenTime || '')
+      )
+);
 const checkError = ref('');
 let loadVersion = 0;
 const cards = computed(() => [
-  { label: '打开告警', value: summary.value?.openAlertCount ?? '-' },
+  { label: '未恢复告警', value: summary.value?.openAlertCount ?? '-' },
   { label: '来源', value: summary.value?.sourceAlertCount ?? '-' },
   { label: '签名', value: summary.value?.signerAlertCount ?? '-' },
   { label: 'SLO', value: summary.value?.sloAlertCount ?? '-' },

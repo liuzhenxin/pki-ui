@@ -55,10 +55,10 @@
         <template #default="{ row }">
           <div class="ca-root-name">
             <span class="ca-root-name-text" :title="row.name">{{ row.name }}</span>
-            <div v-if="(row.selfSigned === false && row.parentRootId == null) || (row.imported && row.caStatus !== 'active')" class="ca-root-flags">
+            <div v-if="(row.selfSigned === false && row.parentRootId == null) || row.caStatus === 'inactive'" class="ca-root-flags">
               <el-tag v-if="row.selfSigned === false && row.parentRootId == null" type="warning" size="small" effect="plain">父 CA 未关联</el-tag>
-              <el-tag v-if="row.imported && row.caStatus !== 'active'" type="info" size="small" effect="plain">
-                {{ row.signerId == null ? '待绑定签名者' : '签发停用' }}
+              <el-tag v-if="row.caStatus === 'inactive'" type="info" size="small" effect="plain">
+                {{ row.imported && row.signerId == null ? '待绑定签名者' : '签发停用' }}
               </el-tag>
             </div>
           </div>
@@ -114,7 +114,13 @@
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
+                  <el-dropdown-item v-if="managementPermissions.versions" @click="certificateVersionsDialog?.open(row)">
+                    证书续签与版本
+                  </el-dropdown-item>
                   <el-dropdown-item v-if="managementPermissions.authorize" @click="handleAuthorizeProfile(row)">授权模板</el-dropdown-item>
+                  <el-dropdown-item v-if="managementPermissions.issuance" @click="configureIssuedSerialNumberLength(row)">
+                    签发序列号长度
+                  </el-dropdown-item>
                   <el-dropdown-item v-if="managementPermissions.crl" @click="handleCrlConfig(row)">URI/CRL 配置</el-dropdown-item>
                   <el-dropdown-item v-if="managementPermissions.publisher" @click="handleBindPublishers(row)">关联发布者</el-dropdown-item>
                   <template v-if="row.imported && row.signerId == null">
@@ -128,6 +134,9 @@
                   <el-dropdown-item v-else-if="managementPermissions.disable" @click="handleDisable(row)">{{
                     row.imported ? '停用签发' : '停用'
                   }}</el-dropdown-item>
+                  <el-dropdown-item v-if="canRemoveRoot(row)" divided @click="handleRemoveRoot(row)">
+                    {{ row.selfSigned ? '删除根 CA' : '删除中间 CA' }}
+                  </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
@@ -136,6 +145,7 @@
       </el-table-column>
     </el-table>
     <ExistingCaDialog ref="existingCaDialog" :parents="certList" @completed="focusExistingCa" />
+    <CaCertificateVersionsDialog ref="certificateVersionsDialog" @activated="getList" @registered="getList" />
 
     <!-- 关联证书发布者对话框 -->
     <el-dialog v-model="bindOpen" title="关联证书发布者" width="560px" append-to-body>
@@ -237,8 +247,8 @@
               </el-tab-pane>
 
               <el-tab-pane label="URI配置">
-                <el-form-item label="CPS URI" prop="cpsUri">
-                  <el-input v-model="selfForm.cpsUri" clearable placeholder="例如：http://ca.faw-vw.com/cps.html" />
+                <el-form-item v-if="selfForm.hasCertificatePolicy" label="CPS URI" prop="cpsUri">
+                  <el-input v-model="selfForm.cpsUri" clearable placeholder="选填" />
                 </el-form-item>
 
                 <el-form-item v-for="(item, index) in selfForm.cacertUris" :key="'cacert-' + index" :label="index === 0 ? 'CA证书URI' : ' '">
@@ -308,7 +318,10 @@
                 <el-option v-for="item in subCaProfiles" :key="item.id" :label="item.name" :value="item.id" />
               </el-select>
             </el-form-item>
-            <CertSubject v-model="onlineSubForm.subjectItems" propPrefix="subjectItems" />
+            <el-form-item v-if="onlineSubForm.subjectExactDn" label="固定主题（DER 顺序）">
+              <el-input :model-value="onlineSubForm.subjectExactDn" readonly />
+            </el-form-item>
+            <CertSubject v-else v-model="onlineSubForm.subjectItems" propPrefix="subjectItems" />
             <el-form-item label="密钥算法" prop="keyAlgorithm">
               <el-select v-model="onlineSubForm.keyAlgorithm" style="width: 100%">
                 <el-option v-for="item in subAvailableAlgos" :key="item" :label="item" :value="item" />
@@ -525,7 +538,7 @@
           <el-tab-pane label="发布操作">
             <el-form-item label="目标发布者">
               <el-select v-model="crlConfigForm.publisherId" placeholder="不选择则发布到CA关联发布者" clearable filterable style="width: 100%">
-                <el-option v-for="item in publisherList" :key="item.id" :label="item.name" :value="item.id" />
+                <el-option v-for="item in publisherList" :key="item.id" :disabled="item.enabled === false" :label="item.name" :value="item.id" />
               </el-select>
             </el-form-item>
             <el-form-item label="发布记录">
@@ -576,13 +589,17 @@
 <script setup name="RootCert" lang="ts">
 import { ref, reactive, toRefs, computed, getCurrentInstance, ComponentInternalInstance, watch, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage, FormInstance } from 'element-plus';
+import { ElMessage, ElMessageBox, FormInstance } from 'element-plus';
 import { ArrowDown, Search, Refresh, Plus, Minus, QuestionFilled, Edit, Delete } from '@element-plus/icons-vue';
 import auth from '@/plugins/auth';
 import X509Cert from '@/components/X509Cert/index.vue';
 import SecurityConfirm from '@/components/SecurityConfirm/index.vue';
 import ExistingCaDialog from './ExistingCaDialog.vue';
-import CertSubject, { typeMapping, sortSubjectItems } from '@/components/CertSubject/index.vue';
+import CaCertificateVersionsDialog from './CaCertificateVersionsDialog.vue';
+import CertSubject, { typeMapping } from '@/components/CertSubject/index.vue';
+import { formatCaIssueSubject, formatRootCaSubject } from '@/utils/ca/issue-subject';
+import { getSubjectTypeValue, isGenericSubCaProfile, orderGenericSubCaRdns } from '@/utils/ca/profile-subject';
+import { hasRootCertificatePolicy } from '@/utils/ca/root-profile';
 import { listProfile, getProfile } from '@/api/ca/profile';
 import { listSigner } from '@/api/ca/signer';
 import {
@@ -592,9 +609,12 @@ import {
   genRootCa,
   enableRootCa,
   disableRootCa,
+  removeRootCa,
   revokeRootCa,
   genSubCaOnline,
   getRootCrlConfig,
+  getIssuedSerialNumberLength,
+  updateIssuedSerialNumberLength,
   saveRootCrlConfig,
   saveRootPublishers,
   issueRootCrl,
@@ -604,7 +624,7 @@ import {
 import type { RootHierarchyEntry } from '@/api/ca/root';
 import { pagePublisher } from '@/api/ca/publisher';
 import { publishCrl } from '@/api/crl';
-import { X509 } from 'jsrsasign';
+import { KJUR, pemtohex, X509 } from 'jsrsasign';
 import { parseJson, parseKeyAlgorithms } from '@/utils/json';
 import { parseTime } from '@/utils/ruoyi';
 
@@ -649,18 +669,22 @@ const dnColumns = [
   { label: '主题', prop: 'subject' }
 ] as const;
 const managementPermissions = computed(() => ({
+  versions: auth.hasPermi('ca:root:detail') && auth.hasPermi('ca:root:download'),
   authorize: auth.hasPermi('ca:root:authorize'),
+  issuance: auth.hasPermi('ca:root:modify'),
   crl: auth.hasPermi('ca:root:crl-config'),
   publisher: auth.hasPermi('ca:publisher:save'),
   bind: auth.hasPermi('ca:root:import'),
   enable: auth.hasPermi('ca:root:enable'),
-  disable: auth.hasPermi('ca:root:disable')
+  disable: auth.hasPermi('ca:root:disable'),
+  remove: auth.hasPermi('ca:root:remove')
 }));
 type RootCertificateRow = RootHierarchyEntry & NonNullable<ReturnType<typeof parseCertInfo>>;
 type RootCertificateNode = RootCertificateRow & { children: RootCertificateNode[] };
 const certList = ref<RootCertificateRow[]>([]);
 const existingCaDialog = ref<InstanceType<typeof ExistingCaDialog>>();
-const signingCas = computed(() => certList.value.filter((ca) => !ca.imported || ca.caStatus === 'active'));
+const certificateVersionsDialog = ref<InstanceType<typeof CaCertificateVersionsDialog>>();
+const signingCas = computed(() => certList.value.filter((ca) => (ca.imported ? ca.caStatus === 'active' : ca.caStatus !== 'inactive')));
 const searchName = ref('');
 const certTree = computed(() => {
   const nodes = new Map<string, RootCertificateNode>();
@@ -733,11 +757,12 @@ const data = reactive({
     crlIntervalTime: '00:00',
     nextCrlNo: 1,
     // URI配置
-    cpsUri: 'http://ca.faw-vw.com/cps.html',
-    cacertUris: [{ value: 'https://myorg.org/rootca1.der' }],
-    crlUris: [{ value: 'https://localhost:8081/dummy/crl/?type=crl&name=rootca1' }],
+    hasCertificatePolicy: false,
+    cpsUri: '',
+    cacertUris: [{ value: '' }],
+    crlUris: [{ value: '' }],
     deltaCrlUris: [{ value: '' }],
-    ocspUris: [{ value: 'https://localhost:8080/ocsp/responder1' }],
+    ocspUris: [{ value: '' }],
     // 高级配置
     snSize: 20,
     status: 'active'
@@ -747,6 +772,8 @@ const data = reactive({
     parentCaId: undefined as string | number | undefined,
     signerId: undefined as string | number | undefined,
     profileId: undefined as string | number | undefined,
+    subjectExactDn: '',
+    windowsSubjectOrder: false,
     subjectItems: [] as any[],
     extensionItems: [] as any[],
     keyAlgorithm: 'SM2',
@@ -756,6 +783,7 @@ const data = reactive({
 });
 
 const { queryParams, selfForm, onlineSubForm } = toRefs(data);
+const loadedSubProfileId = ref<string | number>();
 
 /** 签名者变更处理 */
 function onSignerChange(val: any) {
@@ -1383,14 +1411,21 @@ async function loadSubCaProfiles() {
 }
 
 /** 子CA模板变更处理 */
-async function onSubProfileChange(profileId: any) {
+async function onSubProfileChange(profileId: string | number | undefined) {
+  loadedSubProfileId.value = undefined;
+  onlineSubForm.value.subjectExactDn = '';
+  onlineSubForm.value.windowsSubjectOrder = false;
   if (!profileId) return;
   try {
     const res = await getProfile(profileId);
+    if (onlineSubForm.value.profileId !== profileId) return;
     const profile = res.data;
     const conf = parseJson(profile.conf);
 
     if (conf) {
+      onlineSubForm.value.subjectExactDn = typeof conf.subjectExactDn === 'string' ? conf.subjectExactDn.trim() : '';
+      const isGenericSubCa = isGenericSubCaProfile(profile, conf);
+      onlineSubForm.value.windowsSubjectOrder = isGenericSubCa;
       // 设置有效期
       if (conf.validity) {
         const v = conf.validity;
@@ -1404,17 +1439,12 @@ async function onSubProfileChange(profileId: any) {
 
       // 设置主题项
       const rdns = conf.subject?.rdns || conf.subject;
-      if (rdns && Array.isArray(rdns) && rdns.length > 0) {
+      onlineSubForm.value.subjectItems = [];
+      if (!onlineSubForm.value.subjectExactDn && Array.isArray(rdns) && rdns.length > 0) {
         const items: any[] = [];
-        rdns.forEach((rdn: any) => {
-          const rdnType = (typeof rdn.type === 'object' ? rdn.type.description : rdn.type) || '';
-          let compType = rdnType.toLowerCase();
-          for (const [type, meta] of Object.entries(typeMapping)) {
-            if (meta.key.toLowerCase() === compType || type.toLowerCase() === compType) {
-              compType = type;
-              break;
-            }
-          }
+        const ordered = isGenericSubCa ? orderGenericSubCaRdns(rdns) : rdns;
+        ordered.forEach((rdn: any) => {
+          const compType = getSubjectTypeValue(rdn.type);
           const count = rdn.maxOccurs ?? Math.max(1, rdn.minOccurs ?? 1);
           for (let i = 0; i < count; i++) {
             items.push({
@@ -1425,25 +1455,30 @@ async function onSubProfileChange(profileId: any) {
             });
           }
         });
-        onlineSubForm.value.subjectItems = sortSubjectItems(items);
+        onlineSubForm.value.subjectItems = isGenericSubCa ? items.reverse() : items;
       }
 
       onlineSubForm.value.extensionItems = buildSubCaExtensionItems(conf.extensions || []);
+      loadedSubProfileId.value = profileId;
     }
   } catch (error) {}
 }
 
 /** 模板变更处理 */
 async function onProfileChange(profileId: any) {
+  selfForm.value.hasCertificatePolicy = false;
+  selfForm.value.cpsUri = '';
   if (!profileId) return;
 
   try {
     const res = await getProfile(profileId);
+    if (selfForm.value.profileId !== profileId) return;
     const profile = res.data;
 
     const conf = parseJson(profile.conf);
 
     if (conf) {
+      selfForm.value.hasCertificatePolicy = hasRootCertificatePolicy(conf.extensions);
       // 1. 设置模板名称
       selfForm.value.rootcaProfileName = profile.name || '';
 
@@ -1514,16 +1549,16 @@ async function onProfileChange(profileId: any) {
             });
           }
         });
-        selfForm.value.subjectItems = sortSubjectItems(items);
+        selfForm.value.subjectItems = items.reverse();
       } else {
-        selfForm.value.subjectItems = sortSubjectItems([
-          { type: 'country', value: '', minOccurs: 0, maxOccurs: 1 },
-          { type: 'organization', value: '', minOccurs: 0, maxOccurs: 1 },
+        selfForm.value.subjectItems = [
+          { type: 'commonName', value: 'DemoCA', minOccurs: 1, maxOccurs: 1 },
           { type: 'organizationalUnit', value: '', minOccurs: 0, maxOccurs: 1 },
+          { type: 'organization', value: '', minOccurs: 0, maxOccurs: 1 },
           { type: 'domainComponent', value: '', minOccurs: 0, maxOccurs: 2 },
           { type: 'domainComponent', value: '', minOccurs: 0, maxOccurs: 2 },
-          { type: 'commonName', value: 'DemoCA', minOccurs: 1, maxOccurs: 1 }
-        ]);
+          { type: 'country', value: '', minOccurs: 0, maxOccurs: 1 }
+        ];
       }
 
       // 5. 设置CRL配置
@@ -1575,14 +1610,14 @@ async function onProfileChange(profileId: any) {
     ElMessage.error('加载模板详情失败: ' + (error as any).message);
 
     // 使用默认的主题项
-    selfForm.value.subjectItems = sortSubjectItems([
-      { type: 'country', value: '', minOccurs: 0, maxOccurs: 1 },
-      { type: 'organization', value: '', minOccurs: 0, maxOccurs: 1 },
+    selfForm.value.subjectItems = [
+      { type: 'commonName', value: 'DemoCA', minOccurs: 1, maxOccurs: 1 },
       { type: 'organizationalUnit', value: '', minOccurs: 0, maxOccurs: 1 },
+      { type: 'organization', value: '', minOccurs: 0, maxOccurs: 1 },
       { type: 'domainComponent', value: '', minOccurs: 0, maxOccurs: 2 },
       { type: 'domainComponent', value: '', minOccurs: 0, maxOccurs: 2 },
-      { type: 'commonName', value: 'DemoCA', minOccurs: 1, maxOccurs: 1 }
-    ]);
+      { type: 'country', value: '', minOccurs: 0, maxOccurs: 1 }
+    ];
   }
 }
 
@@ -1612,11 +1647,12 @@ function reset() {
     crlOverlapUnit: 'h',
     crlIntervalTime: '00:00',
     nextCrlNo: 1,
-    cpsUri: 'http://ca.faw-vw.com/cps.html',
-    cacertUris: [{ value: 'https://myorg.org/rootca1.der' }],
-    crlUris: [{ value: 'https://localhost:8081/dummy/crl/?type=crl&name=rootca1' }],
+    hasCertificatePolicy: false,
+    cpsUri: '',
+    cacertUris: [{ value: '' }],
+    crlUris: [{ value: '' }],
     deltaCrlUris: [{ value: '' }],
-    ocspUris: [{ value: 'https://localhost:8080/ocsp/responder1' }],
+    ocspUris: [{ value: '' }],
     snSize: 20,
     status: 'active'
   };
@@ -1625,12 +1661,15 @@ function reset() {
     parentCaId: undefined,
     signerId: undefined,
     profileId: undefined,
+    subjectExactDn: '',
+    windowsSubjectOrder: false,
     subjectItems: [],
     extensionItems: [],
     keyAlgorithm: 'SM2',
     validity: 5,
     validityUnit: 'y'
   };
+  loadedSubProfileId.value = undefined;
   if (selfFormRef.value) selfFormRef.value.resetFields();
   if (onlineSubFormRef.value) onlineSubFormRef.value.resetFields();
 }
@@ -1662,13 +1701,8 @@ function submitForm() {
             name: selfForm.value.name,
             signerId: selfForm.value.signerId,
             rootcaProfile: selfForm.value.rootcaProfileName || 'RootCA证书模板',
-            subject: selfForm.value.subjectItems
-              .filter((item: any) => item.value)
-              .map((item: any) => {
-                const key = typeMapping[item.type as keyof typeof typeMapping]?.key || item.type;
-                return `${key}=${item.value}`;
-              })
-              .join(','),
+            subject: formatRootCaSubject(selfForm.value.subjectItems),
+            keepSubjectOrder: true,
             algo: selfForm.value.keyAlgorithm,
             signerType: selfForm.value.signerType,
             keyIndex: selfForm.value.keyIndex,
@@ -1681,7 +1715,7 @@ function submitForm() {
             snLen: selfForm.value.snSize,
             nextCrlNumber: selfForm.value.nextCrlNo,
             crlControl: crlControlArr.join(','),
-            cpsUri: selfForm.value.cpsUri?.trim() || undefined,
+            cpsUri: selfForm.value.hasCertificatePolicy ? selfForm.value.cpsUri.trim() || undefined : undefined,
             caCertUris: selfForm.value.cacertUris.map((u: any) => u.value).filter((v: any) => v),
             crlUris: selfForm.value.crlUris.map((u: any) => u.value).filter((v: any) => v),
             deltaCrlUris: selfForm.value.deltaCrlUris.map((u: any) => u.value).filter((v: any) => v),
@@ -1705,6 +1739,10 @@ function submitForm() {
   } else if (activeTab.value === 'online') {
     onlineSubFormRef.value?.validate(async (valid: boolean) => {
       if (valid) {
+        if (loadedSubProfileId.value !== onlineSubForm.value.profileId) {
+          ElMessage.warning('请等待证书模板加载完成，或重新选择模板');
+          return;
+        }
         if (!validateSubCaExtensions()) {
           return;
         }
@@ -1715,13 +1753,8 @@ function submitForm() {
             parentRootId: onlineSubForm.value.parentCaId,
             profileId: onlineSubForm.value.profileId,
             signerId: onlineSubForm.value.signerId,
-            subject: onlineSubForm.value.subjectItems
-              .filter((item: any) => item.value)
-              .map((item: any) => {
-                const key = typeMapping[item.type as keyof typeof typeMapping]?.key || item.type;
-                return `${key}=${item.value}`;
-              })
-              .join(','),
+            subject:
+              onlineSubForm.value.subjectExactDn || formatCaIssueSubject(onlineSubForm.value.subjectItems, onlineSubForm.value.windowsSubjectOrder),
             algo: onlineSubForm.value.keyAlgorithm,
             maxValidity: onlineSubForm.value.validity + onlineSubForm.value.validityUnit,
             extensions: buildSubCaExtensionsPayload()
@@ -1953,9 +1986,51 @@ const removeCrlConfigUri = (field: 'caCertUris' | 'ocspUris' | 'crlUris' | 'delt
 
 function hasManagementActions(row: RootCertificateRow) {
   const permissions = managementPermissions.value;
-  if (permissions.authorize || permissions.crl || permissions.publisher) return true;
+  if (permissions.versions || permissions.authorize || permissions.issuance || permissions.crl || permissions.publisher || canRemoveRoot(row))
+    return true;
   if (row.imported && row.signerId == null) return permissions.bind;
   return row.caStatus === 'inactive' ? permissions.enable : permissions.disable;
+}
+
+function canRemoveRoot(row: RootCertificateRow) {
+  return managementPermissions.value.remove && row.caStatus === 'inactive';
+}
+
+async function handleRemoveRoot(row: RootCertificateRow) {
+  const caType = row.selfSigned ? '根 CA' : '中间 CA';
+  const fingerprint = KJUR.crypto.Util.hashHex(pemtohex(row.pem), 'sha256');
+  try {
+    await ElMessageBox.confirm(`确认删除“${row.name}”？该 CA 的模板授权将一并解除，删除后无法恢复。SHA-256 指纹 ${fingerprint}`, `删除${caType}`, {
+      type: 'warning',
+      customStyle: { overflowWrap: 'anywhere' },
+      confirmButtonText: '确认删除',
+      cancelButtonText: '取消',
+      closeOnClickModal: false
+    });
+    await removeRootCa(row.id);
+    ElMessage.success(`${caType}已删除`);
+    await getList();
+  } catch {
+    // 请求失败由请求拦截器显示。
+  }
+}
+
+async function configureIssuedSerialNumberLength(row: RootCertificateRow) {
+  const { data: bytes } = await getIssuedSerialNumberLength(row.id);
+  let value: string;
+  try {
+    ({ value } = await ElMessageBox.prompt('请输入新签发证书的序列号长度（8–20 字节）。', `签发序列号长度 · ${row.name}`, {
+      inputValue: String(bytes),
+      inputPattern: /^(?:[89]|1[0-9]|20)$/,
+      inputErrorMessage: '请输入 8 到 20 的整数',
+      confirmButtonText: '保存'
+    }));
+  } catch {
+    return;
+  }
+  if (Number(value) === bytes) return;
+  await updateIssuedSerialNumberLength(row.id, Number(value));
+  ElMessage.success('签发序列号长度已保存');
 }
 
 /** 查看详情 */

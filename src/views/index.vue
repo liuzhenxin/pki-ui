@@ -17,9 +17,15 @@
 
     <template v-if="isOps">
       <section class="ops-home-header">
-        <div>
-          <h1>{{ systemTitle }}</h1>
-          <p v-if="canViewOpsOverview">查看平台运行状态、当前告警和服务器资源。</p>
+        <div class="ops-home-heading">
+          <h1>{{ isOpsLogHome ? '运维审计工作台' : systemTitle }}</h1>
+          <p v-if="isOpsLogHome">
+            平台运维中心<span v-if="userStore.name"> · 当前账号 {{ userStore.name }}</span>
+          </p>
+          <p v-else-if="canViewOpsOverview">查看平台运行状态、当前告警和服务器资源。</p>
+        </div>
+        <div class="ops-home-schematic" aria-hidden="true">
+          <el-icon><Cpu /></el-icon>
         </div>
         <span v-if="!canViewOpsLogs" class="ops-home-version">前端版本 {{ frontendVersion }}</span>
         <dl v-if="!canViewOpsLogs" class="ops-home-system-info" aria-label="系统信息">
@@ -42,11 +48,28 @@
         </dl>
       </section>
 
-      <nav v-if="opsHomeLinks.length" class="ops-home-links" aria-label="常用运维入口">
+      <template v-if="isOpsLogHome && opsHomeLinks.length">
+        <div class="ops-audit-toolbar">
+          <h2>最近审计记录</h2>
+          <el-button plain icon="Refresh" @click="opsAuditRefresh++">刷新记录</el-button>
+        </div>
+        <nav class="ops-home-links ops-audit-feeds" aria-label="常用运维入口">
+          <OpsAuditFeed
+            v-for="item in opsHomeLinks"
+            :key="item.path"
+            :kind="item.permission === 'ops:logs:login:view' ? 'login' : 'operate'"
+            :title="item.title"
+            :path="item.path"
+            :icon="item.icon"
+            :refresh="opsAuditRefresh"
+          />
+        </nav>
+      </template>
+      <nav v-else-if="opsHomeLinks.length" class="ops-home-links" aria-label="常用运维入口">
         <router-link v-for="item in opsHomeLinks" :key="item.path" :to="item.path" class="ops-home-link">
-          <span class="ops-home-link-icon"
-            ><el-icon><component :is="item.icon" /></el-icon
-          ></span>
+          <span class="ops-home-link-icon" aria-hidden="true">
+            <el-icon><component :is="item.icon" /></el-icon>
+          </span>
           <span class="ops-home-link-copy">
             <strong>{{ item.title }}</strong>
             <small>{{ item.description }}</small>
@@ -212,13 +235,13 @@
             <span>密钥库状态监控</span>
           </div>
           <div class="status-tags">
-            <el-tag type="success" effect="dark" class="mr-2">系统运行状态：正常</el-tag>
+            <el-tag type="success" effect="dark">系统运行状态：正常</el-tag>
             <el-tag type="info" effect="plain">安全告警：无告警</el-tag>
           </div>
         </div>
       </template>
-      <el-row :gutter="20">
-        <el-col :xs="24" :sm="24" :md="8">
+      <el-row :gutter="16" class="key-distribution-charts">
+        <el-col :span="24" :lg="8">
           <div class="chart-wrapper">
             <div class="chart-header">
               <span>备用密钥库</span>
@@ -226,10 +249,10 @@
                 <el-icon><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
-            <div ref="backupKeyChartRef" style="width: 100%; height: 220px"></div>
+            <div ref="backupKeyChartRef" :style="{ height: keyChartHeight }"></div>
           </div>
         </el-col>
-        <el-col :xs="24" :sm="24" :md="8">
+        <el-col :span="24" :lg="8">
           <div class="chart-wrapper">
             <div class="chart-header">
               <span>在用密钥库</span>
@@ -237,10 +260,10 @@
                 <el-icon><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
-            <div ref="activeKeyChartRef" style="width: 100%; height: 220px"></div>
+            <div ref="activeKeyChartRef" :style="{ height: keyChartHeight }"></div>
           </div>
         </el-col>
-        <el-col :xs="24" :sm="24" :md="8">
+        <el-col :span="24" :lg="8">
           <div class="chart-wrapper">
             <div class="chart-header">
               <span>历史密钥库</span>
@@ -248,7 +271,7 @@
                 <el-icon><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
-            <div ref="historyKeyChartRef" style="width: 100%; height: 220px"></div>
+            <div ref="historyKeyChartRef" :style="{ height: keyChartHeight }"></div>
           </div>
         </el-col>
       </el-row>
@@ -782,6 +805,7 @@ import { useUserStore } from '@/store/modules/user';
 import { getTenant } from '@/api/system/tenant';
 import { getKmcDashboardStats } from '@/api/kmc/dashboard';
 import { readKmcPage, unwrapKmcData } from '@/api/kmc/common';
+import { createKeyDistributionOption, normalizeKeyDistribution } from '@/utils/kmc/key-distribution-chart';
 import { listLicense, listProduct } from '@/api/license/license';
 import { LicenseVO, ProductVO } from '@/api/license/license/types';
 import NASDashboard from '@/views/nas/index.vue';
@@ -789,6 +813,7 @@ import CADashboard from '@/views/ca/index.vue';
 import { opsApiBaseURL } from '@/api/ops';
 import OpsOverview from '@/views/ops/overview/index.vue';
 import OpsAudit from '@/views/ops/audit/index.vue';
+import OpsAuditFeed from '@/views/ops/audit/OpsAuditFeed.vue';
 import OcspHome from '@/views/ocsp/home/index.vue';
 
 const router = useRouter();
@@ -797,9 +822,8 @@ const backupKeyChartRef = ref<HTMLElement | null>(null);
 const activeKeyChartRef = ref<HTMLElement | null>(null);
 const historyKeyChartRef = ref<HTMLElement | null>(null);
 
-let backupKeyChart: echarts.ECharts | null = null;
-let activeKeyChart: echarts.ECharts | null = null;
-let historyKeyChart: echarts.ECharts | null = null;
+const keyCharts: echarts.ECharts[] = [];
+let keyChartResizeObserver: ResizeObserver | undefined;
 
 const tenantInfo = ref<any>(null);
 const kmcDashboardStats = ref<any>({});
@@ -861,8 +885,8 @@ const opsHomeLinks = computed(() => {
     { title: '服务器监控', description: '查看节点在线状态和资源用量', icon: 'Monitor', path: '/ops/servers', permission: 'ops:server:page' },
     { title: '容器管理', description: '查看实例状态和运行日志', icon: 'Box', path: '/ops/containers', permission: 'ops:container:page' },
     { title: '运维审计', description: '查询运维操作及执行结果', icon: 'Document', path: '/ops/audit', permission: 'ops:audit:page' },
-    { title: '登录日志', description: '查询 Ops 登录记录', icon: 'Document', path: '/ops/login-logs', permission: 'ops:logs:login:view' },
-    { title: '操作日志', description: '查询 Ops 管理操作记录', icon: 'Document', path: '/ops/operate-logs', permission: 'ops:logs:operate:view' }
+    { title: '登录日志', description: '查看账号登录时间与登录结果', icon: 'Key', path: '/ops/login-logs', permission: 'ops:logs:login:view' },
+    { title: '操作日志', description: '追溯管理操作及执行结果', icon: 'Tickets', path: '/ops/operate-logs', permission: 'ops:logs:operate:view' }
   ];
   return links.filter(
     (item) =>
@@ -870,6 +894,15 @@ const opsHomeLinks = computed(() => {
       router.resolve(item.path).matched.some((record) => record.path === item.path && !record.redirect)
   );
 });
+
+const opsAuditRefresh = ref(0);
+const isOpsLogHome = computed(
+  () =>
+    canViewOpsLogs.value &&
+    !canViewOpsOverview.value &&
+    !canViewOpsAudit.value &&
+    opsHomeLinks.value.every((item) => item.permission.startsWith('ops:logs:'))
+);
 
 const licenseList = ref<LicenseVO[]>([]);
 const backendLicenseProducts = ref<ProductVO[]>([]);
@@ -1210,17 +1243,11 @@ const keyDistributionLabels = computed(() => {
 });
 
 const reserveKeyDistribution = computed<Record<string, number>>(() =>
-  normalizeDistribution(kmcDashboardStats.value.reserveKeyDistribution ?? kmcDashboardStats.value.keyDistribution)
+  normalizeKeyDistribution(kmcDashboardStats.value.reserveKeyDistribution ?? kmcDashboardStats.value.keyDistribution)
 );
-const usedKeyDistribution = computed<Record<string, number>>(() => normalizeDistribution(kmcDashboardStats.value.usedKeyDistribution));
-const archiveKeyDistribution = computed<Record<string, number>>(() => normalizeDistribution(kmcDashboardStats.value.archiveKeyDistribution));
-
-const normalizeDistribution = (value: Record<string, unknown> | undefined) => {
-  if (!value) {
-    return {};
-  }
-  return Object.fromEntries(Object.entries(value).map(([key, count]) => [key, Number(count || 0)]));
-};
+const usedKeyDistribution = computed(() => normalizeKeyDistribution(kmcDashboardStats.value.usedKeyDistribution));
+const archiveKeyDistribution = computed(() => normalizeKeyDistribution(kmcDashboardStats.value.archiveKeyDistribution));
+const keyChartHeight = computed(() => `${Math.max(200, keyDistributionLabels.value.length * 28 + 42)}px`);
 
 const kmcCryptoServiceName = computed(() => {
   const systemHealth = kmcDashboardStats.value?.systemHealth;
@@ -1238,51 +1265,6 @@ const kmcCryptoServiceName = computed(() => {
   return '未检测';
 });
 
-const createChartOption = (distribution: Record<string, number>) => {
-  const labels = keyDistributionLabels.value.length > 0 ? keyDistributionLabels.value : ['暂无数据'];
-  const values = labels.map((label) => distribution[label] ?? 0);
-  return {
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: {
-        type: 'shadow'
-      }
-    },
-    grid: {
-      left: '3%',
-      right: '4%',
-      bottom: '3%',
-      top: '15%',
-      containLabel: true
-    },
-    xAxis: {
-      type: 'category',
-      data: labels,
-      axisTick: {
-        alignWithLabel: true
-      }
-    },
-    yAxis: {
-      type: 'value'
-    },
-    series: [
-      {
-        name: '数量',
-        type: 'bar',
-        barWidth: '40%',
-        data: values.map((value, index) => ({
-          value,
-          itemStyle: { color: ['#409EFF', '#67C23A', '#E6A23C', '#F56C6C', '#909399'][index % 5] }
-        })),
-        label: {
-          show: true,
-          position: 'top'
-        }
-      }
-    ]
-  };
-};
-
 const fetchKmcDashboardStats = async () => {
   if (!isKMC.value) {
     return;
@@ -1295,22 +1277,24 @@ const fetchKmcDashboardStats = async () => {
   }
 };
 
-const initCharts = () => {
-  if (isKMC.value) {
-    if (backupKeyChartRef.value) {
-      backupKeyChart = backupKeyChart ?? echarts.init(backupKeyChartRef.value);
-      backupKeyChart.setOption(createChartOption(reserveKeyDistribution.value));
-    }
+const initKeyCharts = () => {
+  if (!backupKeyChartRef.value || !activeKeyChartRef.value || !historyKeyChartRef.value) return;
 
-    if (activeKeyChartRef.value) {
-      activeKeyChart = activeKeyChart ?? echarts.init(activeKeyChartRef.value);
-      activeKeyChart.setOption(createChartOption(usedKeyDistribution.value));
+  keyChartResizeObserver = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      echarts.getInstanceByDom(target as HTMLElement)?.resize();
     }
-
-    if (historyKeyChartRef.value) {
-      historyKeyChart = historyKeyChart ?? echarts.init(historyKeyChartRef.value);
-      historyKeyChart.setOption(createChartOption(archiveKeyDistribution.value));
-    }
+  });
+  const pools = [
+    { element: backupKeyChartRef.value, distribution: reserveKeyDistribution.value },
+    { element: activeKeyChartRef.value, distribution: usedKeyDistribution.value },
+    { element: historyKeyChartRef.value, distribution: archiveKeyDistribution.value }
+  ];
+  for (const { element, distribution } of pools) {
+    const chart = echarts.init(element);
+    chart.setOption(createKeyDistributionOption(keyDistributionLabels.value, distribution));
+    keyCharts.push(chart);
+    keyChartResizeObserver.observe(element);
   }
 };
 
@@ -1323,9 +1307,8 @@ onMounted(async () => {
   if (isKMC.value && userStore.permissions.includes('kmc:dashboard:view')) {
     await fetchKmcDashboardStats();
     await nextTick();
-    initCharts();
+    initKeyCharts();
   }
-  window.addEventListener('resize', handleResize);
 });
 
 onActivated(() => {
@@ -1335,52 +1318,90 @@ onActivated(() => {
 });
 
 onUnmounted(() => {
-  window.removeEventListener('resize', handleResize);
-  backupKeyChart?.dispose();
-  activeKeyChart?.dispose();
-  historyKeyChart?.dispose();
+  keyChartResizeObserver?.disconnect();
+  keyCharts.forEach((chart) => chart.dispose());
 });
-
-const handleResize = () => {
-  backupKeyChart?.resize();
-  activeKeyChart?.resize();
-  historyKeyChart?.resize();
-};
 </script>
 
 <style lang="scss" scoped>
 .home.ops-home {
-  min-height: 100%;
+  min-height: calc(100vh - 50px);
+  padding: clamp(16px, 2.5vw, 40px);
   background: var(--el-bg-color-page);
 }
 
+.hasTagsView .home.ops-home {
+  min-height: calc(100vh - 84px);
+}
+
 .ops-home-header,
+.ops-audit-toolbar,
 .ops-home-links {
   max-width: 1420px;
   margin-inline: auto;
 }
 
 .ops-home-header {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
-  padding: 18px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 10px;
-  background: var(--el-bg-color);
+  align-items: baseline;
+  gap: 12px 20px;
+  margin-bottom: 20px;
+  padding: clamp(28px, 4vw, 56px);
+  border-radius: 16px;
+  background: linear-gradient(105deg, #102741, #174766 75%, #175976);
+  color: #fff;
 
   h1 {
-    margin: 0 0 6px;
-    color: var(--el-text-color-primary);
-    font-size: 24px;
+    margin: 0;
+    font-size: clamp(26px, 2.4vw, 38px);
+    line-height: 1.35;
+    letter-spacing: 0.025em;
   }
 
   p {
-    margin: 0;
-    color: var(--el-text-color-regular);
+    margin: 10px 0 0;
+    color: #d1e2ec;
+  }
+}
+
+.ops-home-heading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ops-home-schematic {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 auto;
+  display: grid;
+  width: 35%;
+  place-items: center;
+  color: #a6e6f3;
+  background-image: linear-gradient(#a6e6f323 1px, transparent 1px), linear-gradient(90deg, #a6e6f323 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: linear-gradient(90deg, transparent, #000 35%);
+
+  &::before,
+  &::after {
+    content: '';
+    position: absolute;
+    width: 100px;
+    height: 100px;
+    border: 1px solid #a6e6f355;
+    border-radius: 12px;
+    transform: rotate(-30deg) skewX(30deg) scaleY(0.86);
+  }
+
+  &::after {
+    transform: translateY(10px) rotate(-30deg) skewX(30deg) scaleY(0.86);
+  }
+
+  .el-icon {
+    font-size: 32px;
   }
 }
 
@@ -1388,73 +1409,91 @@ const handleResize = () => {
   display: grid;
   flex: 0 0 100%;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
-  gap: 12px 20px;
-  margin: 4px 0 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--el-border-color-light);
+  gap: 16px;
+  margin: 8px 0 0;
+  padding: 16px;
+  border-radius: 8px;
+  background: #122f49;
 
   dt {
-    color: var(--el-text-color-regular);
+    color: #b8d1e2;
     font-size: 13px;
   }
 
   dd {
     margin: 4px 0 0;
-    color: var(--el-text-color-primary);
     font-weight: 600;
     overflow-wrap: anywhere;
   }
 }
 
 .ops-home-version {
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: var(--el-fill-color-light);
-  color: var(--el-text-color-regular);
+  color: #c1dcea;
   font-size: 13px;
 }
 
 .ops-home-links {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.ops-audit-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 12px;
+
+  h2 {
+    margin: 0;
+    color: var(--el-text-color-primary);
+    font-size: 18px;
+  }
+}
+
+.ops-audit-feeds {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
 }
 
 .ops-home-link {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: start;
   align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: 20px 12px;
+  padding: clamp(18px, 2vw, 28px);
   border: 1px solid var(--el-border-color-light);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--el-bg-color);
+  box-shadow: 0 2px 6px rgb(17 43 68 / 4%);
 
   &:hover,
   &:focus-visible {
     border-color: var(--el-color-primary);
+    box-shadow: 0 4px 14px rgb(17 43 68 / 10%);
   }
 
   &:focus-visible {
     outline: 2px solid var(--el-color-primary);
-    outline-offset: 2px;
+    outline-offset: 3px;
   }
 }
 
 .ops-home-link-icon {
   display: grid;
-  flex: 0 0 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   place-items: center;
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--el-color-primary-light-9);
   color: var(--el-color-primary);
-  font-size: 18px;
+  font-size: 23px;
 }
 
 .ops-home-link-copy {
-  flex: 1;
-  min-width: 0;
+  grid-area: 2 / 1 / 3 / -1;
 
   strong,
   small {
@@ -1463,17 +1502,41 @@ const handleResize = () => {
 
   strong {
     color: var(--el-text-color-primary);
+    font-size: 19px;
   }
 
   small {
-    margin-top: 4px;
+    margin-top: 6px;
     color: var(--el-text-color-regular);
+    font-size: 14px;
+    line-height: 1.6;
   }
 }
 
 .ops-home-link-arrow {
-  flex-shrink: 0;
+  grid-area: 1 / 2;
   color: var(--el-text-color-secondary);
+}
+
+@media (max-width: 640px) {
+  .ops-home-schematic {
+    display: none;
+  }
+
+  .ops-home-links {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .ops-home-link {
+    grid-template-columns: auto 1fr auto;
+    gap: 14px;
+  }
+
+  .ops-home-link-copy,
+  .ops-home-link-arrow {
+    grid-area: auto;
+  }
 }
 
 .home {
@@ -1985,6 +2048,8 @@ const handleResize = () => {
 
   .status-header {
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
 
     .title {
       display: flex;
@@ -1992,10 +2057,14 @@ const handleResize = () => {
     }
 
     .status-tags {
-      .el-tag {
-        margin-left: 10px;
-      }
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
     }
+  }
+
+  .key-distribution-charts {
+    row-gap: 16px;
   }
 
   .kmc-overview {

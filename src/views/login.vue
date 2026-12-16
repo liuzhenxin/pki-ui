@@ -919,6 +919,7 @@ const getTenantAppTitle = (tenantName: string, tenantId: string) => {
   if (tenantId === '21') {
     return `${tenantName} (密钥分发与终端接入系统)`;
   }
+  if (tenantId === '14') return tenantName;
   return `${tenantName} (CA)`;
 };
 

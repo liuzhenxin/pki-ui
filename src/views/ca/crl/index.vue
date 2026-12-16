@@ -318,7 +318,7 @@ getList();
         </el-form-item>
         <el-form-item label="目标发布者">
           <el-select v-model="publishForm.publisherId" placeholder="不选择则发布到CA关联发布者" clearable filterable style="width: 100%">
-            <el-option v-for="item in publisherList" :key="item.id" :label="item.name" :value="item.id" />
+            <el-option v-for="item in publisherList" :key="item.id" :disabled="item.enabled === false" :label="item.name" :value="item.id" />
           </el-select>
         </el-form-item>
       </el-form>

@@ -83,7 +83,7 @@
           </el-col>
           <el-col :span="12">
             <el-form-item v-if="form.userId == undefined" label="用户密码" prop="password">
-              <el-input v-model="form.password" placeholder="请输入用户密码" type="password" maxlength="20" show-password />
+              <el-input v-model="form.password" :placeholder="userPasswordLengthMessage" type="password" autocomplete="new-password" show-password />
             </el-form-item>
           </el-col>
         </el-row>
@@ -124,6 +124,7 @@ import { Refresh, Search, Plus, Edit, Delete, Key } from '@element-plus/icons-vu
 import { to } from 'await-to-js';
 import { listUser, getUser, addUser, updateUser, delUser, resetUserPwd, changeStatus } from '@/api/system/user';
 import SecurityConfirm from '@/components/SecurityConfirm/index.vue';
+import { userPasswordLengthMessage, validUserPasswordLength } from '@/utils/applicationAuthorization';
 
 const { proxy } = getCurrentInstance() as ComponentInternalInstance;
 
@@ -181,7 +182,7 @@ const data = reactive<{
     ],
     password: [
       { required: true, message: '用户密码不能为空', trigger: 'blur' },
-      { min: 5, max: 20, message: '用户密码长度必须介于 5 和 20 之间', trigger: 'blur' },
+      { validator: (_rule, value) => validUserPasswordLength(value ?? ''), message: userPasswordLengthMessage, trigger: 'blur' },
       { pattern: /^[^<>"'|\\]+$/, message: '不能包含非法字符：< > " \' \\ |', trigger: 'blur' }
     ],
     roleIds: [{ required: true, message: '用户角色不能为空', trigger: 'blur' }]
@@ -296,9 +297,10 @@ async function handleResetPwd(row: any) {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       closeOnClickModal: false,
-      inputPattern: /^.{5,20}$/,
-      inputErrorMessage: '用户密码长度必须介于 5 和 20 之间',
+      inputType: 'password',
+      inputPlaceholder: userPasswordLengthMessage,
       inputValidator: (value) => {
+        if (!validUserPasswordLength(value ?? '')) return userPasswordLengthMessage;
         if (/<|>|"|'|\||\\/.test(value)) {
           return '不能包含非法字符：< > " \' \\ |';
         }
@@ -311,7 +313,7 @@ async function handleResetPwd(row: any) {
     securityConfirm.onConfirm = async () => {
       try {
         await resetUserPwd(row.id, res.value);
-        proxy?.$modal.msgSuccess('修改成功，新密码是：' + res.value);
+        proxy?.$modal.msgSuccess('密码重置成功');
       } catch (error) {}
     };
     securityConfirm.visible = true;

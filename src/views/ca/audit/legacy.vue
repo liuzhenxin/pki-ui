@@ -733,11 +733,17 @@ async function submitCertForm() {
           .join(',');
 
         // 1. 验证PIN并创建CSR
-        ElMessage.info('正在验证 PIN...');
-        await skf.checkPIN(`${certForm.provider}/${certForm.device}/${certForm.appName}`, certForm.pin);
-
         ElMessage.info('正在从 USBKey 生成 CSR...');
-        const csrRes = await skf.createPKCS10(certForm.provider, certForm.device, certForm.appName, subject, 'SM2', 256, certForm.containerName);
+        const csrRes = await skf.createPKCS10(
+          certForm.provider,
+          certForm.device,
+          certForm.appName,
+          subject,
+          'SM2',
+          256,
+          certForm.containerName,
+          certForm.pin
+        );
 
         // 2. 调用后端API签发证书
         ElMessage.info('正在请求后端签发证书...');
@@ -760,7 +766,7 @@ async function submitCertForm() {
 
         // 3. 导入证书到USBKey
         ElMessage.info('正在将证书写入 USBKey...');
-        await skf.importCertificate(certForm.provider, certForm.device, certForm.appName, csrRes.container, true, issueRes.data.cert);
+        await skf.importCertificate(certForm.provider, certForm.device, certForm.appName, csrRes.container, true, issueRes.data.cert, certForm.pin);
 
         // 4. 更新用户信息，将证书和证书序列号写入用户表
         ElMessage.info('正在更新用户证书信息...');

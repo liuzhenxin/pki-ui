@@ -135,7 +135,7 @@ const dc = (description = 'DC') => ({ type: { oid: '0.9.2342.19200300.100.1.25',
 
 it('keeps every CA SAN option visible when the template has no recommendations, including a saved legacy mode', async () => {
   component = CaProfileForm;
-  await open('OCSP', { type: 'SubjectAlternativeName', modes: ['URI', 'uniformResourceIdentifier', 'x400Address'] });
+  await open('OCSP', { type: 'SubjectAltName', modes: ['URI', 'uniformResourceIdentifier', 'x400Adress', 'otherName:1.2.3.4'] });
   const group = wrapper.findAll('.keyusage-grid').find((grid) => grid.text().includes('DNS 名称'))!;
   const labels = group.findAll('label');
   expect(labels.map((label) => label.text())).toEqual([
@@ -147,14 +147,16 @@ it('keeps every CA SAN option visible when the template has no recommendations, 
     'IP地址',
     '注册ID',
     '其他名称',
-    'x400Address'
+    'X.400 地址',
+    'otherName:1.2.3.4'
   ]);
   expect(group.text()).not.toContain('推荐');
   expect(labels.find((label) => label.text() === 'URI')!.get<HTMLInputElement>('input').element.checked).toBe(true);
+  expect(labels.find((label) => label.text() === 'X.400 地址')!.get<HTMLInputElement>('input').element.checked).toBe(true);
   const legacy = () =>
     group
       .findAll('label')
-      .find((label) => label.text() === 'x400Address')!
+      .find((label) => label.text() === 'otherName:1.2.3.4')!
       .get<HTMLInputElement>('input');
   expect(legacy().element.checked).toBe(true);
   await legacy().setValue(false);

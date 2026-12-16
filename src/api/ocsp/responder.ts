@@ -21,14 +21,14 @@ export const pageOcspResponders = (data: OcspResponderPageQry) => {
   }).then((res) => unwrapOcspData<OcspAdminPage<OcspResponder>>(res));
 };
 
-export const getOcspResponder = (id: number) => {
+export const getOcspResponder = (id: number | string) => {
   return request({
     url: `/ocsp/v1/responders/${id}`,
     method: 'get'
   }).then((res) => unwrapOcspData<OcspResponder>(res));
 };
 
-export const diagnoseOcspResponderSigner = (id: number) => {
+export const diagnoseOcspResponderSigner = (id: number | string) => {
   return request({ url: `/ocsp/v1/responders/${id}/signer-diagnostics`, method: 'get' }).then((res) => unwrapOcspData<OcspResponder>(res));
 };
 
@@ -40,7 +40,7 @@ export const createOcspResponder = (data: OcspResponder) => {
   }).then((res) => unwrapOcspData<OcspResponder>(res));
 };
 
-export const updateOcspResponder = (id: number, data: OcspResponder) => {
+export const updateOcspResponder = (id: number | string, data: OcspResponder) => {
   return request({
     url: `/ocsp/v1/responders/${id}`,
     method: 'put',
@@ -48,7 +48,7 @@ export const updateOcspResponder = (id: number, data: OcspResponder) => {
   }).then((res) => unwrapOcspData<OcspResponder>(res));
 };
 
-export const updateOcspResponderStatus = (id: number, status: 'ACTIVE' | 'INACTIVE') => {
+export const updateOcspResponderStatus = (id: number | string, status: 'ACTIVE' | 'INACTIVE') => {
   return request({
     url: `/ocsp/v1/responders/${id}/status`,
     method: 'put',

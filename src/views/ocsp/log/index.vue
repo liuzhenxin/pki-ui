@@ -1,13 +1,14 @@
 <template>
   <div class="app-container ocsp-page">
     <OcspPageHeader title="请求日志" description="按证书、响应者与时间筛选请求，查看协议处理结果。" />
-    <RetentionPanel />
+
     <el-card shadow="never" class="mb16">
       <el-form :inline="true" :model="query">
         <el-form-item label="时间">
           <el-date-picker
             v-model="timeRange"
             type="datetimerange"
+            :shortcuts="shortcuts"
             start-placeholder="开始"
             end-placeholder="结束"
             value-format="YYYY-MM-DD HH:mm:ss"
@@ -24,7 +25,9 @@
           </el-select>
         </el-form-item>
         <el-form-item label="响应状态">
-          <el-input v-model="query.responseStatus" clearable style="width: 160px" />
+          <el-select v-model="query.responseStatus" clearable filterable allow-create placeholder="全部" style="width: 205px">
+            <el-option v-for="status in responseCodes" :key="status" :label="status" :value="status" />
+          </el-select>
         </el-form-item>
         <el-form-item label="CA ID">
           <el-input v-model="query.caId" inputmode="numeric" placeholder="完整 CA ID，可留空" clearable />
@@ -61,27 +64,41 @@
           >
         </template>
         <el-table-column prop="requestTime" label="请求时间" min-width="170" />
-        <el-table-column prop="certSerialNumber" label="序列号" min-width="140" />
-        <el-table-column prop="certStatus" label="证书状态" width="110" />
-        <el-table-column prop="responseStatus" label="响应状态" width="150" />
+        <el-table-column label="序列号" min-width="165"
+          ><template #default="{ row }"
+            ><OcspCopy v-if="row.certSerialNumber" label="序列号" :value="row.certSerialNumber" /><span v-else>—</span></template
+          ></el-table-column
+        >
+        <el-table-column label="证书状态" width="115"
+          ><template #default="{ row }"
+            ><el-tag
+              v-if="row.certStatus"
+              :type="row.certStatus === 'GOOD' ? 'success' : row.certStatus === 'REVOKED' ? 'danger' : 'warning'"
+              size="small"
+              >{{ row.certStatus }}</el-tag
+            ><span v-else>—</span></template
+          ></el-table-column
+        >
+        <el-table-column prop="responseStatus" label="协议响应" min-width="185" />
         <el-table-column prop="caId" label="CA ID" min-width="190" />
         <el-table-column prop="responderId" label="响应者" width="90" />
         <el-table-column prop="clientIp" label="客户端 IP" min-width="130" />
-        <el-table-column label="耗时(ms)" width="100">
-          <template #default="{ row }">{{ durationMs(row) }}</template>
-        </el-table-column>
         <el-table-column label="Nonce" width="80">
           <template #default="{ row }">{{ row.hasNonce ? '有' : '无' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" width="135" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row.id)">详情</el-button>
+            <el-button v-if="row.caId && row.certSerialNumber && findEntry('诊断工具')" link type="primary" @click="diagnose(row)">诊断</el-button>
           </template>
         </el-table-column>
       </el-table>
       <pagination v-show="total > 0" v-model:page="query.pageNum" v-model:limit="query.pageSize" :total="total" @pagination="getList" />
     </el-card>
 
+    <el-collapse
+      ><el-collapse-item title="日志保留与清理" name="retention"><RetentionPanel /></el-collapse-item
+    ></el-collapse>
     <el-drawer v-model="detailVisible" title="请求日志详情" size="min(560px, 100vw)">
       <el-descriptions v-if="detail" :column="1" border>
         <el-descriptions-item label="请求时间">{{ detail.requestTime }}</el-descriptions-item>
@@ -101,7 +118,10 @@
 <script setup name="OcspRequestLog" lang="ts">
 import OcspPageHeader from '@/views/ocsp/components/OcspPageHeader.vue';
 import OcspEmptyState from '@/views/ocsp/components/OcspEmptyState.vue';
-import { onMounted, reactive, ref } from 'vue';
+import OcspCopy from '../components/OcspCopy.vue';
+import { useOcspNavigation } from '@/utils/useOcspNavigation';
+import { useRoute } from 'vue-router';
+import { watch, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { normalizeOptionalOcspId } from '@/utils/ocspIdentifier';
 import { exportOcspRequestLogs, getOcspRequestLog, pageOcspRequestLogs } from '@/api/ocsp/log';
@@ -140,28 +160,46 @@ const buildQry = (): OcspRequestLogPageQry | null => {
   }
 };
 
-const durationMs = (row: OcspRequestLog) => {
-  if (!row.requestTime || !row.responseTime) {
-    return '-';
+const { findEntry, openEntry } = useOcspNavigation();
+const route = useRoute();
+const responseCodes = ['SUCCESS', 'MALFORMED_REQUEST', 'INTERNAL_ERROR', 'TRY_LATER', 'SIG_REQUIRED', 'UNAUTHORIZED'];
+const periods = [
+  { key: '1h', text: '最近 1 小时', hours: 1 },
+  { key: '24h', text: '最近 24 小时', hours: 24 },
+  { key: '7d', text: '最近 7 天', hours: 168 }
+];
+const shortcuts = periods.map((period) => ({ ...period, value: () => [new Date(Date.now() - period.hours * 3600000), new Date()] }));
+const localTime = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ');
+const diagnose = (row: OcspRequestLog) => {
+  try {
+    const caId = normalizeOptionalOcspId(row.caId);
+    if (caId && row.certSerialNumber) openEntry('诊断工具', { caId, serialNumber: row.certSerialNumber });
+  } catch {
+    ElMessage.warning('请使用完整 CA ID 进行诊断');
   }
-  return Math.max(0, new Date(row.responseTime).getTime() - new Date(row.requestTime).getTime());
 };
-
+let request = 0;
 const getList = async () => {
+  const current = ++request;
   const qry = buildQry();
-  if (!qry) return;
+  if (!qry) {
+    loading.value = false;
+    return;
+  }
   loading.value = true;
   loadError.value = false;
   try {
     const page = await pageOcspRequestLogs(qry);
+    if (current !== request) return;
     rows.value = page?.records || [];
     total.value = page?.total || 0;
   } catch {
+    if (current !== request) return;
     rows.value = [];
     total.value = 0;
     loadError.value = true;
   } finally {
-    loading.value = false;
+    if (current === request) loading.value = false;
   }
 };
 
@@ -200,7 +238,26 @@ const handleExport = async () => {
   ElMessage.success('已导出');
 };
 
-onMounted(getList);
+const applyFilters = (filters: Record<string, unknown>) => {
+  const period = shortcuts.find((item) => item.key === filters.range);
+  timeRange.value = period ? period.value().map(localTime) : [];
+  query.caId = typeof filters.caId === 'string' ? filters.caId : '';
+  query.responderId = typeof filters.responderId === 'string' ? filters.responderId : '';
+  query.certStatus = typeof filters.certStatus === 'string' && ['GOOD', 'REVOKED', 'UNKNOWN'].includes(filters.certStatus) ? filters.certStatus : '';
+  query.certSerialNumber = '';
+  query.responseStatus = '';
+  query.clientIp = '';
+  query.hasNonce = null;
+  handleQuery();
+};
+const logPath = route.path;
+watch(
+  () => route.query,
+  (filters) => {
+    if (route.path === logPath) applyFilters(filters);
+  },
+  { immediate: true }
+);
 </script>
 
 <style scoped>
@@ -208,6 +265,14 @@ onMounted(getList);
   padding: 24px;
 }
 @media (max-width: 760px) {
+  .ocsp-page :deep(.el-form-item) {
+    max-width: 100%;
+    margin-right: 0;
+  }
+  .ocsp-page :deep(.el-range-editor) {
+    max-width: 100%;
+    width: 100%;
+  }
   .ocsp-page {
     padding: 12px;
   }

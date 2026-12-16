@@ -145,17 +145,7 @@ export const resetUserPwd = (userId: string | number, password: string) => {
  * @param status 用户状态
  */
 export const changeUserStatus = (userId: number | string, status: string) => {
-  const data = {
-    co: {
-      id: userId,
-      status: status
-    }
-  };
-  return request({
-    url: '/admin/v1/users/authority',
-    method: 'put',
-    data: data
-  });
+  return changeStatus(userId, status);
 };
 
 /**
@@ -163,11 +153,11 @@ export const changeUserStatus = (userId: number | string, status: string) => {
  * @param userId 用户ID
  * @param status 用户状态
  */
-export const changeStatus = (userId: number | string, status: string) => {
+export const changeStatus = (userId: number | string, status: string | number) => {
   const data = {
     co: {
       id: userId,
-      status: status
+      status: Number(status)
     }
   };
   return request({

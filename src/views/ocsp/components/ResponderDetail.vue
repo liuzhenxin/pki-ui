@@ -10,11 +10,22 @@
           <div class="title-line">
             <h1>{{ responder.name }}</h1>
             <el-tag :type="responder.status === 'ACTIVE' ? 'success' : 'info'">{{ responderStatusLabel(responder.status) }}</el-tag
-            ><el-tag :type="routing ? (routing.wouldActivate && routing.responderId === responder.id ? 'success' : 'warning') : 'info'">{{
-              routing ? (routing.wouldActivate && routing.responderId === responder.id ? '路由诊断可用' : '路由需检查') : '未执行诊断'
-            }}</el-tag>
+            ><el-tag
+              v-if="responder.caId"
+              :type="routing ? (routing.wouldActivate && String(routing.responderId) === String(responder.id) ? 'success' : 'warning') : 'info'"
+              >{{
+                routing
+                  ? routing.wouldActivate && String(routing.responderId) === String(responder.id)
+                    ? '路由诊断可用'
+                    : '路由需检查'
+                  : '未执行诊断'
+              }}</el-tag
+            >
           </div>
-          <p>关联 CA ID：{{ responder.caId }}<span class="separator" />响应者 ID：{{ responder.id }}</p>
+          <p>
+            关联 CA <OcspCopy v-if="responder.caId" label="CA ID" :value="responder.caId" /><span v-else>未关联</span><span class="separator" />响应者
+            ID <OcspCopy v-if="responder.id" label="响应者 ID" :value="responder.id" />
+          </p>
         </div>
         <div class="heading-actions">
           <el-button
@@ -24,7 +35,7 @@
             :icon="Edit"
             @click="emit('edit', responder)"
             >编辑配置</el-button
-          ><el-button :icon="Search" @click="tab = 'diagnostics'">诊断</el-button>
+          ><el-button v-if="responder.caId" :icon="Search" @click="tab = 'diagnostics'">诊断</el-button>
         </div>
       </header>
       <div class="detail-surface">
@@ -48,7 +59,7 @@
                   </div>
                   <div>
                     <dt>证书序列号</dt>
-                    <dd class="mono">{{ certificate.serial }}</dd>
+                    <dd><OcspCopy label="证书序列号" :value="certificate.serial" /></dd>
                   </div>
                   <div>
                     <dt>颁发者</dt>
@@ -64,7 +75,34 @@
               </section>
               <section>
                 <h2>关联数据源</h2>
-                <el-alert v-if="sourceError" type="warning" :closable="false" title="数据源读取失败，当前来源未确认" />
+                <p v-if="!responder.caId" class="hint">请在「按 CA 配置」中关联此响应者并配置数据源。</p>
+                <el-alert v-else-if="sourceError" type="warning" :closable="false" title="数据源读取失败，当前来源未确认" />
+                <dl v-else-if="managed">
+                  <div>
+                    <dt>服务 CA</dt>
+                    <dd>{{ managed.publishedIssuerSubject || managed.issuerSubject || managed.caId }}</dd>
+                  </div>
+                  <div>
+                    <dt>当前生效</dt>
+                    <dd v-if="managed.publishedResponderId">
+                      {{ managed.publishedResponderName || managed.publishedResponderId }} · {{ sourceLabel(managed.publishedSourceType) }} · 版本
+                      {{ managed.publishedVersion }}
+                    </dd>
+                    <dd v-else>未启用</dd>
+                  </div>
+                  <div>
+                    <dt>本响应者</dt>
+                    <dd>{{ String(responder.id) === managed.publishedResponderId ? '当前发布版本使用' : '当前发布版本未使用' }}</dd>
+                  </div>
+                  <div>
+                    <dt>草稿</dt>
+                    <dd>
+                      {{ managed.responderName || managed.responderId || '未关联' }} · {{ sourceLabel(managed.sourceType) }} · 版本
+                      {{ managed.version }}
+                    </dd>
+                  </div>
+                </dl>
+                <p v-else-if="canReadSource && responder.status === 'STAGED'" class="hint">尚未启用，未找到关联草稿。</p>
                 <dl v-else-if="canReadSource">
                   <div>
                     <dt>配置来源</dt>
@@ -131,7 +169,9 @@
                   </div>
                 </dl>
                 <p class="hint">证书时间有效性不代表签名链验证或实时服务健康。</p>
-                <el-button v-hasPermi="['ocsp:responder']" :loading="checkingSigner" @click="checkSigner">检查签名策略</el-button>
+                <el-button v-if="responder.caId" v-hasPermi="['ocsp:responder']" :loading="checkingSigner" @click="checkSigner"
+                  >检查签名策略</el-button
+                >
                 <el-alert v-if="signerCheckError" type="error" :closable="false" title="签名策略检查失败，未取得有效结果" />
               </section>
             </div>
@@ -226,7 +266,7 @@
               >
             </section></el-tab-pane
           >
-          <el-tab-pane label="运行与诊断" name="diagnostics"
+          <el-tab-pane v-if="responder.caId" label="运行与诊断" name="diagnostics"
             ><section class="tab-section">
               <div class="section-heading">
                 <h2>CA 路由诊断</h2>
@@ -274,6 +314,8 @@
   </div>
 </template>
 <script setup lang="ts">
+import { listServiceCaDrafts, type ServiceCaDraft } from '@/api/ocsp/serviceCa';
+import OcspCopy from './OcspCopy.vue';
 import OcspEmptyState from './OcspEmptyState.vue';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { ArrowLeft, Edit, Search } from '@element-plus/icons-vue';
@@ -286,8 +328,8 @@ import { getOcspStatusSource } from '@/api/ocsp/config';
 import { pageOcspConfigHistory, previewOcspRouting } from '@/api/ocsp/operations';
 import { queryOcspCertStatus } from '@/api/ocsp/status';
 import type { OcspResponder, OcspStatusSource, OcspConfigHistory, OcspRoutingPreview, OcspCertStatus } from '@/api/ocsp/types';
-import { responderStatusLabel, signerTypeLabel, summarizeOcspCertificate } from '@/utils/ocspPresentation';
-const props = defineProps<{ id: number; revision?: number }>();
+import { sourceLabel, responderStatusLabel, signerTypeLabel, summarizeOcspCertificate } from '@/utils/ocspPresentation';
+const props = defineProps<{ id: number | string; revision?: number }>();
 const emit = defineEmits<{ back: []; edit: [responder: OcspResponder]; certificate: [responder: OcspResponder] }>();
 const responder = ref<OcspResponder>();
 const loading = ref(false),
@@ -295,6 +337,7 @@ const loading = ref(false),
   sourceError = ref(false),
   historyError = ref(false);
 const tab = ref('overview');
+const managed = ref<ServiceCaDraft>();
 const source = ref<OcspStatusSource | null>(null),
   sourceScope = ref('');
 const historyRows = ref<OcspConfigHistory[]>([]);
@@ -325,6 +368,7 @@ const load = async () => {
   error.value = false;
   sourceError.value = false;
   historyError.value = false;
+  managed.value = undefined;
   source.value = null;
   sourceScope.value = '';
   historyRows.value = [];
@@ -342,8 +386,12 @@ const load = async () => {
     responder.value = detail;
     await Promise.allSettled([
       (async () => {
-        if (!canReadSource.value) return;
+        if (!canReadSource.value || !detail.caId) return;
         try {
+          const drafts = await listServiceCaDrafts();
+          if (current !== generation) return;
+          managed.value = drafts.find((row) => String(row.caId) === String(detail.caId));
+          if (managed.value || detail.status === 'STAGED') return;
           const configured = await getOcspCaStatusSource(detail.caId);
           const effective = configured || (await getOcspStatusSource());
           if (current !== generation) return;
@@ -392,7 +440,7 @@ const checkSigner = async () => {
   }
 };
 const diagnose = async () => {
-  if (!responder.value || !auth.hasPermi('ocsp:source:probe')) return;
+  if (!responder.value?.caId || !auth.hasPermi('ocsp:source:probe')) return;
   const current = generation;
   diagnosing.value = true;
   diagnosticError.value = false;
@@ -407,7 +455,7 @@ const diagnose = async () => {
   }
 };
 const queryStatus = async () => {
-  if (!responder.value || !auth.hasPermi('ocsp:status') || querying.value) return;
+  if (!responder.value?.caId || !auth.hasPermi('ocsp:status') || querying.value) return;
   const serialNumber = statusForm.serialNumber.trim();
   if (!serialNumber) return ElMessage.warning('请输入证书序列号');
   const current = generation;
