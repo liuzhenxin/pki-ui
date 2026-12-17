@@ -23,6 +23,7 @@
           :key="column.field"
           :prop="column.field"
           :label="column.label"
+          :formatter="column.formatter"
           min-width="130"
           show-overflow-tooltip
         />
@@ -50,7 +51,7 @@
           <el-descriptions-item label="时间">{{ parseTime(detail.createTime) || '—' }}</el-descriptions-item>
           <el-descriptions-item label="结果">{{ statusText(detail.status) }}</el-descriptions-item>
           <el-descriptions-item v-for="column in detailColumns" :key="column.field" :label="column.label">
-            {{ detail[column.field] ?? '—' }}
+            {{ column.formatter?.(detail) ?? detail[column.field] ?? '—' }}
           </el-descriptions-item>
         </template>
       </el-descriptions>
@@ -59,19 +60,35 @@
 </template>
 
 <script setup lang="ts">
+import { certificateSignatureGrantType } from '@/api/auth/grantTypes';
 import { getOpsAuditLog, pageOpsAuditLogs, type OpsAuditLog, type OpsAuditLogKind } from '@/api/ops/auditLogs';
 import { parseTime } from '@/utils/ruoyi';
 
 const props = defineProps<{ kind: OpsAuditLogKind }>();
 const isLogin = computed(() => props.kind === 'login');
 const title = computed(() => (isLogin.value ? '登录日志' : '操作日志'));
-type Column = { field: keyof OpsAuditLog; label: string };
+type Column = { field: keyof OpsAuditLog; label: string; formatter?: (row: OpsAuditLog) => string };
+
+const loginMethods = new Map([
+  ['username_password', '账号密码登录'],
+  ['authorization_code', '授权码登录'],
+  ['mobile', '手机号登录'],
+  ['mail', '邮箱登录'],
+  [certificateSignatureGrantType, '证书签名登录'],
+  ['certificate_signature', '证书签名登录'],
+  ['test', '测试登录']
+]);
+
+function loginMethodText(row: OpsAuditLog) {
+  const type = row.type?.trim().toLowerCase();
+  return type ? (loginMethods.get(type) ?? '未知登录方式') : '—';
+}
 
 const columns = computed<Column[]>(() =>
   isLogin.value
     ? [
         { field: 'username', label: '登录账号' },
-        { field: 'type', label: '登录方式' },
+        { field: 'type', label: '登录方式', formatter: loginMethodText },
         { field: 'ipAddress', label: '来源 IP' }
       ]
     : [
