@@ -18,10 +18,15 @@ test('creates an independent DER file publisher for CRLs', async ({ page }) => {
   const { co } = (await save).postDataJSON();
   expect(co).toMatchObject({ name: '新顶级根全量 CRL', type: 'FILE', rootIds: ['701'] });
   expect(JSON.parse(co.conf)).toMatchObject({ path, publishPurpose: 'CRL', crlFormat: 'DER' });
+  expect(JSON.parse(co.conf).clusterSyncEnabled).toBeUndefined();
   await expect(dialog).not.toBeVisible();
 });
 
-async function openPublishers(page: Page, rows: { id: string; name: string; type: string; enabled?: boolean }[] = []) {
+async function openPublishers(
+  page: Page,
+  rows: { id: string; name: string; type: string; enabled?: boolean; conf?: string }[] = [],
+  canPublishCrl = false
+) {
   await page.addInitScript(() => localStorage.setItem('Admin-Token', 'fixture-crl-publisher-session'));
   await page.route('**/dev-api/**', async (route) => {
     const url = new URL(route.request().url());
@@ -44,6 +49,7 @@ async function openPublishers(page: Page, rows: { id: string; name: string; type
           'ca:publisher:modify',
           'ca:publisher:publish',
           'ca:publisher:detail',
+          ...(canPublishCrl ? ['ca:crl:publish'] : []),
           'ca:publisher:remove'
         ],
         extValues: { tenantId: '4' }
@@ -77,6 +83,13 @@ async function openPublishers(page: Page, rows: { id: string; name: string; type
               }))
           : [],
       '/ca/v1/publishers/81': rows[0],
+      '/ca/v1/publishers/81/crl-sync':
+        request.method() === 'POST'
+          ? 2
+          : [
+              { node: 'ca-181', databaseNumber: '17', localNumber: '17', status: 'SYNCED', checkedAt: Date.now(), message: '文件一致' },
+              { node: 'ca-219', databaseNumber: '17', localNumber: '16', status: 'STALE', checkedAt: Date.now() - 300000, message: '等待节点上报' }
+            ],
       '/ca/v1/publishers/81/sync-history': [{ rootId: '700', status: 'COMPLETED', enqueuedCount: 7 }],
       '/ca/v1/roots/page': {
         records: [
@@ -177,3 +190,46 @@ test('requires disabling before deleting, previews impact and never requests ext
   await expect(row).toHaveCount(0);
   await expect(page.getByText('业务 B')).toBeVisible();
 });
+
+test('cluster replication requires one CA and saves the DER file policy', async ({ page }) => {
+  await openPublishers(page);
+  await page.getByRole('button', { name: '新增', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '新增发布者' });
+  await dialog.getByPlaceholder('请输入发布者名称').fill('双节点 CRL');
+  await dialog.getByText('请选择发布者类型', { exact: true }).click();
+  await page.getByRole('option', { name: '文件系统（CRL）' }).click();
+  await dialog.getByPlaceholder('/data/certs/published').fill('/data/pki-public/crl/RSAAPPS01/full.crl');
+  const toggle = dialog.getByRole('switch', { name: '集群自动同步' });
+  await toggle.locator('..').click();
+  await expect(toggle).toBeChecked();
+  const submit = dialog.getByRole('button', { name: /确\s*定/ });
+  await submit.click();
+  await expect(page.getByText('集群同步仅支持一个 CA 的全量 DER CRL')).toBeVisible();
+  await dialog.getByRole('combobox', { name: '关联根CA' }).click();
+  await page.getByRole('option', { name: 'FAW-VW 新顶级根' }).click();
+  await dialog.getByPlaceholder('/data/certs/published').click();
+  const saved = page.waitForRequest((r) => r.url().endsWith('/ca/v1/publishers') && r.method() === 'POST');
+  await submit.click();
+  expect(JSON.parse((await saved).postDataJSON().co.conf)).toMatchObject({ clusterSyncEnabled: true, crlFormat: 'DER', publishPurpose: 'CRL' });
+});
+
+for (const canPublish of [false, true]) {
+  test('cluster node status, retry permission ' + canPublish, async ({ page }) => {
+    const conf = JSON.stringify({ clusterSyncEnabled: true, crlFormat: 'DER', publishPurpose: 'CRL' });
+    await openPublishers(page, [{ id: '81', name: '集群 CRL', type: 'FILE', conf }], canPublish);
+    await page.getByRole('button', { name: '节点状态' }).click();
+    const dialog = page.getByRole('dialog', { name: /CRL 节点状态/ });
+    await expect(dialog.getByText('ca-181')).toBeVisible();
+    await expect(dialog.getByText('ca-219')).toBeVisible();
+    await expect(dialog.getByText('上报超时')).toBeVisible();
+    const sync = dialog.getByRole('button', { name: '立即同步' });
+    if (!canPublish) {
+      await expect(sync).toHaveCount(0);
+      return;
+    }
+    const notified = page.waitForRequest((r) => r.url().endsWith('/publishers/81/crl-sync') && r.method() === 'POST');
+    await sync.click();
+    await notified;
+    await expect(page.getByText(/已发送同步通知/)).toBeVisible();
+  });
+}

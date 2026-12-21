@@ -156,3 +156,20 @@ export function previewPublisherImpact(ids: (string | number)[]): Promise<Result
 export function changePublisherStatus(ids: (string | number)[], enabled: boolean) {
   return request({ url: `/ca/v1/publishers/${enabled ? 'enable' : 'disable'}`, method: 'post', data: ids });
 }
+
+export interface CrlReplica {
+  node: string;
+  databaseNumber: string | null;
+  localNumber: string | null;
+  status: 'SYNCED' | 'FAILED' | 'WAITING' | 'STALE';
+  message: string;
+  checkedAt: number;
+}
+
+export function getCrlReplicas(id: string | number): Promise<Result<CrlReplica[]>> {
+  return request({ url: `/ca/v1/publishers/${id}/crl-sync`, method: 'get' }) as any;
+}
+
+export function syncCrlReplicas(id: string | number): Promise<Result<number>> {
+  return request({ url: `/ca/v1/publishers/${id}/crl-sync`, method: 'post' }) as any;
+}

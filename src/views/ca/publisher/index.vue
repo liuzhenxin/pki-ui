@@ -121,6 +121,9 @@
               查看配置
             </el-button>
             <span v-else>-</span>
+            <el-button v-if="hasCrlReplicas(scope.row)" v-hasPermi="['ca:publisher:detail']" link type="primary" @click="replicas?.open(scope.row)"
+              >节点状态</el-button
+            >
           </template>
         </el-table-column>
         <el-table-column label="创建时间" align="center" prop="createTime" width="180">
@@ -280,6 +283,7 @@
     </el-card>
 
     <PublisherLifecycle ref="lifecycle" @changed="refreshAfterStatusChange" />
+    <CrlReplicaStatus ref="replicas" />
     <HistorySync ref="historyDialog" :root-name="rootName" />
     <!-- 新增/修改/查看对话框 -->
     <el-dialog :title="title" v-model="open" width="800px" append-to-body @close="resetForm">
@@ -466,7 +470,7 @@
             </el-form-item>
             <el-form-item label="输出路径" prop="filePath">
               <el-input v-model="fileConfig.path" placeholder="/data/certs/published" />
-              <div v-if="fileConfig.publishPurpose === 'CRL'" class="form-tip">固定分发地址请填写 Web 共享目录内的完整 .crl 文件路径。</div>
+              <div v-if="fileConfig.publishPurpose === 'CRL'" class="form-tip">请填写 CA 容器内的完整 .crl 文件路径。</div>
             </el-form-item>
             <el-form-item v-if="fileConfig.publishPurpose !== 'CRL'" label="证书文件名模式">
               <el-input v-model="fileConfig.filenamePattern" placeholder="{serialNumber}.pem" />
@@ -550,6 +554,10 @@
               <el-option label="DER" value="DER" />
             </el-select>
           </el-form-item>
+          <el-form-item v-if="form.type === 'FILE' && fileConfig.publishPurpose === 'CRL' && crlFormat === 'DER'" label="集群自动同步">
+            <el-switch v-model="fileConfig.clusterSyncEnabled" aria-label="集群自动同步" />
+            <div class="form-tip">仅关联一个 CA。每个节点将最新有效全量 CRL 写入本机相同路径，包含手动签发的记录。增量 CRL 请另配发布者。</div>
+          </el-form-item>
         </template>
 
         <!-- === 高级模式：JSON 编辑器 === -->
@@ -613,6 +621,7 @@
 <script setup name="CaPublisher" lang="ts">
 import { getCurrentInstance, reactive, ref } from 'vue';
 import { listProfile } from '@/api/ca/profile';
+import CrlReplicaStatus from './CrlReplicaStatus.vue';
 import HistorySync from './HistorySync.vue';
 import PublisherLifecycle from './PublisherLifecycle.vue';
 import type { PublisherCO } from '@/api/ca/publisher/types';
@@ -653,6 +662,14 @@ const testPassed = ref(false);
 const testing = ref(false);
 const testMessage = ref('');
 const originalConf = ref('');
+const replicas = ref<InstanceType<typeof CrlReplicaStatus>>();
+function hasCrlReplicas(row: PublisherCO) {
+  try {
+    return row.enabled !== false && row.type === 'FILE' && JSON.parse(row.conf || '{}')?.clusterSyncEnabled === true;
+  } catch {
+    return false;
+  }
+}
 const historyDialog = ref<InstanceType<typeof HistorySync>>();
 const profiles = ref<{ id?: string | number; name: string }[]>([]);
 const policy = ref(defaultPolicy());
@@ -776,6 +793,7 @@ const fileConfig = reactive({
   filename: '',
   filenamePattern: '{serialNumber}.pem',
   createDirs: true,
+  clusterSyncEnabled: false,
   publishPurpose: 'BOTH'
 });
 
@@ -850,6 +868,7 @@ function parseConfToFields(confStr: string | undefined, type: string) {
       dbConfig.upsertEnabled = conf.upsertEnabled !== false;
       break;
     case 'FILE':
+      fileConfig.clusterSyncEnabled = conf.clusterSyncEnabled === true;
       fileConfig.path = conf.path || conf.directory || conf.dir || '';
       fileConfig.filename = conf.filename || conf.fileName || '';
       fileConfig.filenamePattern = conf.filenamePattern || '{serialNumber}.pem';
@@ -945,6 +964,7 @@ function connectionFields(type: string) {
         filenamePattern: fileConfig.filenamePattern,
         createDirs: fileConfig.createDirs,
         publishPurpose: fileConfig.publishPurpose,
+        clusterSyncEnabled: fileConfig.publishPurpose === 'CRL' && crlFormat.value === 'DER' && fileConfig.clusterSyncEnabled ? true : undefined,
         crlFormat: fileConfig.publishPurpose === 'CRL' ? crlFormat.value : undefined
       };
       break;
@@ -985,7 +1005,14 @@ function resetTypeConfigs() {
     revokeReasonColumn: '',
     upsertEnabled: true
   });
-  Object.assign(fileConfig, { path: '', filename: '', filenamePattern: '{serialNumber}.pem', createDirs: true, publishPurpose: 'BOTH' });
+  Object.assign(fileConfig, {
+    path: '',
+    filename: '',
+    filenamePattern: '{serialNumber}.pem',
+    createDirs: true,
+    clusterSyncEnabled: false,
+    publishPurpose: 'BOTH'
+  });
   crlFormat.value = 'PEM';
   Object.assign(httpConfig, { url: '', timeout: 5000 });
 }
@@ -1099,6 +1126,24 @@ function submitForm() {
       return;
     }
     form.value.conf = buildConfFromFields(form.value.type);
+  }
+  if (form.value.type === 'FILE') {
+    try {
+      const conf = JSON.parse(form.value.conf || '{}');
+      if (conf.clusterSyncEnabled === true) {
+        if (form.value.rootIds?.length !== 1 || conf.publishPurpose !== 'CRL' || conf.crlFormat !== 'DER') {
+          ElMessage.warning('集群同步仅支持一个 CA 的全量 DER CRL');
+          return;
+        }
+        if (!/^\/(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*[.]crl$/.test(conf.path || '')) {
+          ElMessage.warning('集群同步需要完整的 .crl 绝对路径');
+          return;
+        }
+      }
+    } catch {
+      ElMessage.warning('请检查发布者 JSON 配置');
+      return;
+    }
   }
   if (needTestBeforeSave()) {
     ElMessage.warning('请先点击「测试连接并预检」，测试通过后才能保存');
